@@ -11,6 +11,10 @@
   同时保留全历史池（in-sample）分位作分布形态对照。
 - 大波段倒算继承（P28，2026-11-27）：继承的读数 = 旧大波段死那根小波段已记的只数，不取它的最终只数；
   快照按时点，从可知日 since 起才写新大波段（malf/core.py big_snaps）；输出带 since / sd / by_kill。
+- 大波段死亡那根不报（用户 2026-11-27 裁决）：没有新波段当场接管的死亡那根快照为空。
+- 两层各自计数、按同一根对齐（P30，2026-11-27 裁决乙）：小、大两层快照都带 hl_count（HL(m) / LH(m)）与
+  phase（进 / 守已抬 / 等）；layer_relation 给出四种关系与「小波段过没过大波段前高」。只描述位置，不打分；
+  两个分位仍是各层各方向各算各的。输出 sample_joint（每 60 根取 1 根，含两层都空的）与 joint_stats。
 核对：小波段事件与 lab/p20_real_c.py 的 events.json 比结构；大波段与 nested.json 写法 C 比结构
       （只对参考文件里有的标的核对；比 dir/b/d/nsw/by_kill/换位，不比 cnt——
       参考文件出自 2026-11-27 同步成 P28 口径的 lab/nested.py，同一份价格下与引擎逐条一致，
@@ -27,7 +31,7 @@ sys.stdout.reconfigure(encoding='utf-8')
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 
-from malf.core import small_run, small_waves, big_run, big_snaps, _px
+from malf.core import small_run, small_waves, big_run, big_snaps, _px, layer_relation
 from malf.percentile import pct, ExpandingPool
 
 BARS = sys.argv[1] if len(sys.argv) > 1 else os.path.join(ROOT, 'data', 'raw', 'bars.csv')
@@ -169,19 +173,65 @@ amb_s = [e for s in res for e in res[s] if e['kind'] == 'dead' and e.get('ambig'
 amb_b = sum(1 for s in bigs_all for w in bigs_all[s] if w['d'] in w['newbars'])  # 活波段无死亡，天然不计
 print('== P26 ambiguous_intraday_event：小波段 %d 条 / 大波段 %d 条' % (len(amb_s), amb_b))
 
+# ---- P30（2026-11-27 裁决乙）：两层按同一根对齐。各自计数不动，只补齐 HL(m) / LH(m)、三态，并对上关系 ----
+REL = dict(same='同向', counter='小逆大', small_gap='小空大在', none='都空', small_only='小在大空')
+PH = dict(advance='进', raised='守已抬', wait='等')
+rel_cnt = collections.Counter()
+phase_cnt = {'small': collections.Counter(), 'big': collections.Counter()}
+below_cnt = collections.Counter()
+n_all = sum(len(v) for v in rows.values())
+for s in sorted(rows):
+    for sn, bn in zip(snaps_small[s], snaps_big[s]):
+        r = layer_relation(sn, bn)
+        rel_cnt[r['rel']] += 1
+        if sn is not None:
+            phase_cnt['small'][sn['phase']] += 1
+        if bn is not None:
+            phase_cnt['big'][bn['phase']] += 1
+        if r['rel'] == 'same':
+            below_cnt['没过大波段前高' if r['small_below_big_high'] else '已过大波段前高'] += 1
+print('== P30 两层关系（占全部 %d 根）：' % n_all + '，'.join(
+    '%s %.1f%%' % (REL[k], 100.0 * rel_cnt[k] / n_all) for k in REL))
+tot_same = sum(below_cnt.values())
+print('   同向里：' + '，'.join('%s %.1f%%' % (k, 100.0 * v / tot_same) for k, v in below_cnt.items()))
+for nm, L_ in (('小波段', 'small'), ('大波段', 'big')):
+    t = sum(phase_cnt[L_].values())
+    print('   %s三态（活着的 bar）：' % nm + '，'.join('%s %.1f%%' % (PH[k], 100.0 * phase_cnt[L_][k] / t) for k in PH))
+joint_stats = dict(bars=n_all, rel={k: [rel_cnt[k], round(100.0 * rel_cnt[k] / n_all, 2)] for k in REL},
+                   same_below={k: [v, round(100.0 * v / max(1, tot_same), 2)] for k, v in below_cnt.items()},
+                   phase={L_: {k: [phase_cnt[L_][k], round(100.0 * phase_cnt[L_][k] / max(1, sum(phase_cnt[L_].values())), 2)]
+                               for k in PH} for L_ in phase_cnt})
+PK = ('pct_n', 'pct_span', 'pct_n_exp', 'pct_span_exp')
+idx_s = {(x['sym'], x['date']): x for x in sample_s}
+idx_b = {(x['sym'], x['date']): x for x in sample_b}
+sample_joint = []
+for s in sorted(rows):
+    for i, sn in enumerate(snaps_small[s]):
+        if i % 60:
+            continue
+        date = rows[s][i][0]
+        bn = snaps_big[s][i]
+        r = layer_relation(sn, bn)
+        a, b = idx_s.get((s, date)), idx_b.get((s, date))
+        sample_joint.append(dict(
+            sym=s, date=date, i=i, rel=r['rel'], sbh=r['small_below_big_high'],
+            small=None if sn is None else dict(sn, **{k: a[k] for k in PK}),
+            big=None if bn is None else dict(bn, **{k: b[k] for k in PK})))
+print('   联合采样 %d 点（每 60 根取 1 根，两层都空的也取）' % len(sample_joint))
+
 json.dump(dict(
     small=[dict(sym=w['sym'], dir=w['dir'], b=w['b'], d=w['d'], bd=w['bd'], dd=w['dd'],
-                n=w['n'], final_span=w['final_span']) for w in flat_s],
+                n=w['n'], hl=w.get('hl'), final_span=w['final_span']) for w in flat_s],
     big=[dict(sym=w['sym'], dir=w['dir'], b=w['b'], d=w['d'], bd=w['bd'], dd=w['dd'],
               since=w['since'], sd=w['sd'], by_kill=w['by_kill'],
-              cnt=w['cnt'], cnt0=w['cnt0'], nsw=w['nsw'], final_span=w['final_span']) for w in dead_b],
+              cnt=w['cnt'], cnt0=w['cnt0'], hl=1 + len(w['moves']), nsw=w['nsw'], final_span=w['final_span']) for w in dead_b],
     alive_big=[dict(sym=w['sym'], dir=w['dir'], b=w['b'], bd=w['bd'], since=w['since'], sd=w['sd'],
-                    by_kill=w['by_kill'], cnt=w['cnt'], cnt0=w['cnt0'], nsw=w['nsw'],
+                    by_kill=w['by_kill'], cnt=w['cnt'], cnt0=w['cnt0'], hl=1 + len(w['moves']), nsw=w['nsw'],
                     final_span=w['final_span']) for w in alive_b],
     alive_small_n=len(alive_s),
     ambig_small=[dict(sym=s2, **{k: e[k] for k in ('i', 'dir', 'n', 'final_span')})
                  for s2 in res for e in res[s2] if e['kind'] == 'dead' and e.get('ambig')],
     ambig_big_n=amb_b,
-    sample_small=sample_s, sample_big=sample_b),
+    sample_small=sample_s, sample_big=sample_b, joint_stats=joint_stats, sample_joint=sample_joint),
     open(os.path.join(OUT, 'percentile_first.json'), 'w'), ensure_ascii=False)
 print('->', os.path.join(OUT, 'percentile_first.json'))

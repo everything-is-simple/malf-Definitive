@@ -24,8 +24,8 @@ flowchart LR
 | `data/raw/` | 原始行情：`bars.csv`（314 只）、`bars_all.csv`（全 A 股）、`_a_share_10y_*.parquet`（全 A 股 10 年三种复权，hithink 导出底账） | 只进不改 |
 | `data/processed/` | 脚本产物，一次实跑一个文件夹 | 不手改，删了能重跑 |
 | `lab/` | 实验脚本；`figs/` 是看图用的未编号图；`legacy/` 是旧稿 | 一个脚本只做一件事，只用 Python 标准库 |
-| `malf/` | 权威实现（2026-11-26 定义层签完后建）：`core.py` 引擎、`percentile.py` 分位；`python -m malf` 全样本首跑并自核对。2026-11-27 起倒算继承的读数按时点算（P28） | 是 |
-| `tests/` | 测试：引擎 golden、分位契约、P28 倒算继承与截断重放（25 例） | 改引擎必须全绿 |
+| `malf/` | 权威实现（2026-11-26 定义层签完后建）：`core.py` 引擎、`percentile.py` 分位；`python -m malf` 全样本首跑并自核对。2026-11-27 起倒算继承的读数按时点算（P28）；同日起两层按同一根对齐（P30）：快照带守护序列与三态，另报两层关系 | 是 |
+| `tests/` | 测试：引擎 golden、分位契约、P28 倒算继承、P28 截断重放、P30 两层三态与关系（30 例） | 改引擎必须全绿 |
 
 ## 规矩
 
@@ -46,11 +46,13 @@ python lab/big_real.py       # 大波段（丙）首跑 -> data/processed/big/bi
 python lab/quant_charts.py   # 按总只数分档挑例子画图 -> lab/figs/wave_q*.svg
 python lab/nested_chart.py A # 画一条上涨、一条下跌大波段 -> lab/figs/nested_up.svg、nested_dn.svg
 python lab/pct_chart.py 000001 a  # 单标的5年全景：K线+大波段时间带+新高第几只+守护台阶，下方逐bar扩展窗分位 -> lab/figs/pct_000001_a.svg
-python -m malf data/raw/bars.csv data/processed/first_run_1127          # 314 只：引擎 + 分位 -> 文档 4.6.3 的表
-python -m malf data/raw/bars_all.csv data/processed/full_run_1127      # 全 A 股（窗口内有 K 线的 5328 只）：引擎 + 分位 -> 图 13
+python -m malf data/raw/bars.csv data/processed/first_run_1127r3       # 314 只：引擎 + 分位 -> 文档 4.6.3 的表
+python -m malf data/raw/bars_all.csv data/processed/full_run_1127r3   # 全 A 股（窗口内有 K 线的 5328 只）：引擎 + 分位 -> 图 13；同一次运行还报两层关系四格、三态占比 -> 文档 4.6.8
+python lab/joint_audit.py            # 系统审查：两层各自量到了什么、合在一起多不多给信息 -> 文档 4.6.8 的三张表 -> data/processed/joint_audit/
+python lab/whatif_continue_span.py   # 对照：同向重生「接着数」的波及面（P29 没选的乙）-> data/processed/whatif_continue_span/
 python lab/full_dist_cdf.py                                          # 画图 13（读上面两个文件夹）
 sort -t, -k1,1 -k2,2 data/raw/bars_all.csv | python lab/limit_flat_stat.py   # 一字板与相邻两根最高价相等的数量 -> 文档 5.4
-python -m unittest discover -s tests -v  # 验收测试（引擎 golden + 分位契约 + P28 倒算继承与截断重放，25 例）
+python -m unittest discover -s tests -v  # 验收测试（引擎 golden + 分位契约 + P28 倒算继承与截断重放、P30 两层三态与关系，30 例）
 ```
 
 ## 数据来历

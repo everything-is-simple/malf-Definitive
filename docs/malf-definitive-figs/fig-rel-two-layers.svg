@@ -1,0 +1,34 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="880" height="340" viewBox="0 0 880 340" font-family="Microsoft YaHei, PingFang SC, Noto Sans SC, sans-serif">
+<rect x="0" y="0" width="880" height="340" rx="0" fill="#ffffff" stroke="none" stroke-width="1"/>
+<rect x="0" y="0" width="880" height="340" rx="10" fill="none" stroke="#d9dee5" stroke-width="1"/>
+<text x="28" y="40" font-size="18" fill="#1f2933" text-anchor="start" font-weight="bold">同一根日线上，大波段套着小波段</text>
+<text x="28" y="64" font-size="13" fill="#6b7280" text-anchor="start" font-weight="normal">上是示意（不按比例），下是全市场占比：5328 只、2020–2024 日线，共 556 万根。</text>
+<text x="80" y="117" font-size="13" fill="#1f2933" text-anchor="end" font-weight="bold">大波段</text>
+<rect x="96" y="98" width="594" height="26" rx="4" fill="#dbeafe" stroke="#378add" stroke-width="1"/>
+<rect x="690" y="98" width="70" height="26" rx="4" fill="#ffffff" stroke="#9aa5b1" stroke-width="1" stroke-dasharray="4 3"/>
+<text x="393" y="115" font-size="12" fill="#0c447c" text-anchor="middle" font-weight="normal">活着：自己的新高第几只、自己的守护点、自己的停顿</text>
+<text x="80" y="159" font-size="13" fill="#1f2933" text-anchor="end" font-weight="bold">小波段</text>
+<rect x="96" y="140" width="118" height="26" rx="4" fill="#c6f0dd" stroke="#1d9e75" stroke-width="1"/>
+<rect x="214" y="140" width="26" height="26" rx="4" fill="#ffffff" stroke="#9aa5b1" stroke-width="1" stroke-dasharray="3 3"/>
+<rect x="240" y="140" width="72" height="26" rx="4" fill="#fdebc8" stroke="#ba7517" stroke-width="1"/>
+<rect x="312" y="140" width="96" height="26" rx="4" fill="#c6f0dd" stroke="#1d9e75" stroke-width="1"/>
+<rect x="408" y="140" width="26" height="26" rx="4" fill="#ffffff" stroke="#9aa5b1" stroke-width="1" stroke-dasharray="3 3"/>
+<rect x="434" y="140" width="256" height="26" rx="4" fill="#c6f0dd" stroke="#1d9e75" stroke-width="1"/>
+<text x="155" y="157" font-size="12" fill="#085041" text-anchor="middle" font-weight="normal">同向</text>
+<text x="276" y="157" font-size="12" fill="#633806" text-anchor="middle" font-weight="normal">回调</text>
+<text x="360" y="157" font-size="12" fill="#085041" text-anchor="middle" font-weight="normal">同向</text>
+<text x="562" y="157" font-size="12" fill="#085041" text-anchor="middle" font-weight="normal">同向：小波段的新高过没过大波段前高，另报</text>
+<line x1="725" y1="130" x2="725" y2="192" stroke="#c4ccd4" stroke-width="1" stroke-dasharray="2 3"/>
+<text x="96" y="207" font-size="13" fill="#1f2933" text-anchor="start" font-weight="bold">全部日线上四种关系各占多少</text>
+<rect x="96" y="222" width="334.7" height="30" fill="#c6f0dd"/>
+<rect x="430.7" y="222" width="153.4" height="30" fill="#dbeafe"/>
+<rect x="584.1" y="222" width="137.4" height="30" fill="#fdebc8"/>
+<rect x="721.5" y="222" width="34.5" height="30" fill="#eef0f3"/>
+<rect x="96" y="222" width="660" height="30" fill="none" stroke="#9aa5b1" stroke-width="1"/>
+<text x="263" y="242" font-size="13" fill="#085041" text-anchor="middle" font-weight="bold">同向 50.4%</text>
+<text x="507" y="242" font-size="13" fill="#0c447c" text-anchor="middle" font-weight="bold">小空大在 23.1%</text>
+<text x="653" y="242" font-size="13" fill="#633806" text-anchor="middle" font-weight="bold">小逆大 20.7%</text>
+<text x="738" y="242" font-size="12" fill="#444441" text-anchor="middle" font-weight="bold">5.7%</text>
+<text x="96" y="278" font-size="12" fill="#6b7280" text-anchor="start" font-weight="normal">同向 = 两层同方向活着；小空大在 = 小波段刚死、大波段还在；小逆大 = 大波段里的回调小波段；最后的 5.7% = 两层都没有。</text>
+<text x="96" y="300" font-size="12" fill="#6b7280" text-anchor="start" font-weight="normal">小波段活着时大波段必然活着（「小在大空」全市场 0 根）。数据：malf/__main__.py 全市场实跑，2026-11-27。</text>
+</svg>

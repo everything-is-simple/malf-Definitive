@@ -7,9 +7,37 @@
   new   推进一只：i, dir, n
   guard 守护点上移：i, dir, g(新守护点), at(被确认的HL那根)
   dead  死亡：i, dir, n(冻结读数), guard
-snaps：逐 bar 快照 dict(dir, n, no_new_span, wave_age, hl_count)；无活波段或死亡那根为 None。
+snaps：逐 bar 快照 dict(dir, n, no_new_span, wave_age, hl_count, phase)；无活波段或死亡那根为 None。
 每根顺序（O2）：记新值 -> 确认 k=2 分形并上移守护点 -> 判击穿。
+两层关系（P30，2026-11-27 裁决乙）：layer_relation() 把同一根上的两张快照对上，只描述位置，不打分。
 """
+
+PHASE_ADV, PHASE_RAISED, PHASE_WAIT = 'advance', 'raised', 'wait'
+
+
+def phase(span, last_hl, last_new):
+    """同层三态（P30）：advance = 本根刷新极值；raised = 停顿中，且最近一次新高之后确认了新的 HL / LH；
+    wait = 停顿中，没有。只是位置描述，不是信号（全市场实测是二阶信息，见定稿 4.6.8）。"""
+    if span == 0:
+        return PHASE_ADV
+    return PHASE_RAISED if last_hl > last_new else PHASE_WAIT
+
+
+def layer_relation(s, b):
+    """同一根上两张快照的关系（P30，裁决乙）。s、b 是小、大波段的快照（没有波段时为 None）。
+    rel：same 两层同向活着；counter 小波段与大波段反向（大波段里的回调小波段）；
+         small_gap 小波段刚死、大波段还在；none 两层都没有；
+         small_only 小波段活着、大波段没有——结构上不出现（全市场 0 根），留着作自检。
+    small_below_big_high：只在 same 时有值。True = 这条小波段出生以来，大波段一次都没刷新过自己的极值，
+         即小波段的新高没过大波段的前高（反弹不过前高）；False = 已经超过。
+         推导：大波段上一次刷新在第 (i - b.no_new_span) 根，小波段出生在第 (i - s.wave_age) 根。"""
+    if b is None:
+        return dict(rel='none' if s is None else 'small_only', small_below_big_high=None)
+    if s is None:
+        return dict(rel='small_gap', small_below_big_high=None)
+    if s['dir'] != b['dir']:
+        return dict(rel='counter', small_below_big_high=None)
+    return dict(rel='same', small_below_big_high=b['no_new_span'] > s['wave_age'])
 
 
 def _px(x):
@@ -58,19 +86,19 @@ def small_run(bars):
             up_break = up['consol'] is not None and H[i] > up['consol']
             dn_break = dn['consol'] is not None and L[i] < dn['consol']
             if up_break:            # 同一根两边都破：上破优先（实跑 0 次）
-                state = dict(dir='UP', n=1, guard=L[up['low']], ext=H[i], birth=i, last_frac=i, hl=1)
+                state = dict(dir='UP', n=1, guard=L[up['low']], ext=H[i], birth=i, last_frac=i, last_new=i, hl=1)
                 ev.append(dict(kind='born', i=i, dir='UP', guard=state['guard'], zone=list(up['zone']),
                                level=up['consol'], voids=up['voids'], trans=i - d,
                                below_prev=(last_dir == 'UP' and H[i] <= last_ext),
                                same=(last_dir == 'UP')))
             elif dn_break:
-                state = dict(dir='DN', n=1, guard=H[dn['high']], ext=L[i], birth=i, last_frac=i, hl=1)
+                state = dict(dir='DN', n=1, guard=H[dn['high']], ext=L[i], birth=i, last_frac=i, last_new=i, hl=1)
                 ev.append(dict(kind='born', i=i, dir='DN', guard=state['guard'], zone=list(dn['zone']),
                                level=dn['consol'], voids=dn['voids'], trans=i - d,
                                below_prev=(last_dir == 'DN' and L[i] >= last_ext),
                                same=(last_dir == 'DN')))
             if state is not None:
-                snaps[i] = dict(dir=state['dir'], n=1, no_new_span=0, wave_age=0, hl_count=1)
+                snaps[i] = dict(dir=state['dir'], n=1, no_new_span=0, wave_age=0, hl_count=1, phase=PHASE_ADV)
         else:
             u = state['dir'] == 'UP'
             previous_span = snaps[i - 1]['no_new_span']
@@ -78,6 +106,7 @@ def small_run(bars):
             if advanced:            # O2 第 3 步：记新值
                 state['n'] += 1
                 state['ext'] = H[i] if u else L[i]
+                state['last_new'] = i
                 ev.append(dict(kind='new', i=i, dir=state['dir'], n=state['n']))
             if (i - 2 > state['last_frac'] and all(L[i - 2] < L[t] for t in (i - 4, i - 3, i - 1, i))) if u else \
                (i - 2 > state['last_frac'] and all(H[i - 2] > H[t] for t in (i - 4, i - 3, i - 1, i))):
@@ -88,7 +117,8 @@ def small_run(bars):
             dead = (L[i] < state['guard']) if u else (H[i] > state['guard'])
             span = 0 if advanced else previous_span if dead else previous_span + 1
             snaps[i] = dict(dir=state['dir'], n=state['n'], no_new_span=span,
-                            wave_age=i - state['birth'] - int(dead), hl_count=state['hl'])
+                            wave_age=i - state['birth'] - int(dead), hl_count=state['hl'],
+                            phase=phase(span, state['last_frac'], state['last_new']))
             if dead:
                 ev.append(dict(kind='dead', i=i, dir=state['dir'], n=state['n'], guard=state['guard'],
                                final_span=span, wave_age=snaps[i]['wave_age'],
@@ -102,15 +132,18 @@ def small_run(bars):
 
 
 def small_waves(ev):
-    """事件流 -> 小波段列表（b/d 为 bar 下标，d=None 表示数据结束时仍活着）。"""
+    """事件流 -> 小波段列表（b/d 为 bar 下标，d=None 表示数据结束时仍活着）。
+    每条小波段带 hl = 它的 HL(m) / LH(m)（出生守护点记第 1 个，之后每确认一个新的加 1）。"""
     sw, cur = [], None
     for e in ev:
         if e['kind'] == 'born':
             cur = dict(dir=e['dir'], b=e['i'], d=None, guard=e['guard'], n=1,
-                       zone=e['zone'], level=e['level'], same=e['same'])
+                       zone=e['zone'], level=e['level'], same=e['same'], hl=1)
             sw.append(cur)
         elif e['kind'] == 'new' and cur is not None:
             cur['n'] = e['n']
+        elif e['kind'] == 'guard' and cur is not None:
+            cur['hl'] += 1
         elif e['kind'] == 'dead' and cur is not None:
             cur['d'] = e['i']
             cur['final_span'] = e['final_span']
@@ -193,29 +226,43 @@ def big_run(H, L, SW):
 
 
 def big_snaps(H, L, bigs, alive=None):
-    """大波段逐 bar 快照，按时点（P28）。每根 dict(dir, n, no_new_span, wave_age)；没有大波段状态的 bar 为 None。
+    """大波段逐 bar 快照，按时点（P28）。每根 dict(dir, n, no_new_span, wave_age, hl_count, phase)；
+    没有大波段状态的 bar 为 None。
 
     读数：从出生那根起，每根刷新大波段极值的日线记一只，出生那根记第 1 只（与 big_run 的 cnt 同口径）。
     时点：倒算继承的波段（by_kill）在旧大波段死之前不可知，从可知日 since 起才写；
     [b, since) 那几根仍是旧大波段的快照。出生那根未推进时长为 0，与小波段一致。
+    死亡那根不写快照（与小波段一致，用户 2026-11-27 裁决）：旧大波段死、没有反向小波段当场
+    接管时，这根为空；有倒算继承的新波段时，这根是新波段从 since 起的第一根。
     活到数据末的波段（alive）写到最后一根。
+    hl_count = 大波段的 HL(m) / LH(m)：1 + 到这根为止已确认的换位次数（P30 补齐输出）；
+    phase = 同层三态（见 phase()）。
     """
     n = len(H)
     snaps = [None] * n
     for w in bigs + ([alive] if alive is not None else []):
         P = H if w['dir'] == 'UP' else L
+        Q = L if w['dir'] == 'UP' else H
         up = w['dir'] == 'UP'
-        end = w['d'] if w.get('d') is not None else n - 1
+        d = w.get('d')
+        end = d if d is not None else n - 1
         ext = P[w['b']]
         cnt = span = 0
+        mv, mi, last_new, last_hl = w['moves'], 0, w['b'], w['b']
         for i in range(w['b'], end + 1):
             refresh = i == w['b'] or (P[i] > ext if up else P[i] < ext)
             if refresh:
                 ext = P[i]
                 cnt += 1
                 span = 0
+                last_new = i
             else:
                 span += 1
-            if i >= w['since']:
-                snaps[i] = dict(dir=w['dir'], n=cnt, no_new_span=span, wave_age=i - w['b'])
+            while mi < len(mv) and mv[mi]['i'] <= i:
+                t = mv[mi]['top'][0]
+                last_hl = (min if up else max)(range(t, mv[mi]['i'] + 1), key=lambda x: Q[x])
+                mi += 1
+            if i >= w['since'] and i != d:
+                snaps[i] = dict(dir=w['dir'], n=cnt, no_new_span=span, wave_age=i - w['b'], hl_count=1 + mi,
+                                phase=phase(span, last_hl, last_new))
     return snaps

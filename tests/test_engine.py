@@ -9,7 +9,8 @@
 - P20 盘整出生：停一根即盘整、门禁 = 盘整高值、出生守护 = 盘整低点、born 记第 1 只
 - 大波段八步：过前顶守护换到整段回调最低点、+1 加在大波段自己读数上
 - P28 倒算继承：继承的读数 = 旧大波段死那根小波段已记的只数（不是最终只数）；快照按时点
-- P28 截断重放：数据截到任意一天重跑，那天的大小两层快照 = 全量跑的快照
+- P28 截断重放：数据截到任意一天重跑，那天的大小两层快照 = 全量跑的快照（含 P30 的 hl_count / phase / 两层关系）
+- P30 两层各自计数与跨层关系：小、大两层快照都带 HL(m) 与三态；关系只有四格，不打分
 - golden 快照：合成序列的事件流签名冻结（tests/golden_engine.json，重建用 GEN=1）
 """
 import json
@@ -19,7 +20,7 @@ import sys
 import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from malf.core import _px, small_run, small_waves, big_run, big_snaps
+from malf.core import _px, small_run, small_waves, big_run, big_snaps, layer_relation
 
 GOLDEN = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'golden_engine.json')
 
@@ -237,10 +238,11 @@ class TestBigInheritP28(unittest.TestCase):
         _, _, _, _, snaps = self._run()
         for i in range(4, 9):                          # 旧大波段死之前：仍是旧大波段
             self.assertEqual(snaps[i]['dir'], 'UP')
-        self.assertEqual(snaps[9], dict(dir='DN', n=4, no_new_span=0, wave_age=5))
-        self.assertEqual(snaps[10], dict(dir='DN', n=4, no_new_span=1, wave_age=6))
-        self.assertEqual(snaps[11], dict(dir='DN', n=5, no_new_span=0, wave_age=7))
-        self.assertEqual(snaps[12], dict(dir='DN', n=5, no_new_span=1, wave_age=8))
+        # P30：大波段快照带 hl_count（守护序列）与 phase（三态）；这条大波段没换过守护点
+        self.assertEqual(snaps[9], dict(dir='DN', n=4, no_new_span=0, wave_age=5, hl_count=1, phase='advance'))
+        self.assertEqual(snaps[10], dict(dir='DN', n=4, no_new_span=1, wave_age=6, hl_count=1, phase='wait'))
+        self.assertEqual(snaps[11], dict(dir='DN', n=5, no_new_span=0, wave_age=7, hl_count=1, phase='advance'))
+        self.assertEqual(snaps[12], dict(dir='DN', n=5, no_new_span=1, wave_age=8, hl_count=1, phase='wait'))
 
     @staticmethod
     def _walk(seed=7, n=600):
@@ -267,7 +269,107 @@ class TestBigInheritP28(unittest.TestCase):
             ev2, ss2 = small_run(bars[:T + 1])
             bigs2, alive2 = big_run(H[:T + 1], L[:T + 1], small_waves(ev2))
             self.assertEqual(ss2[T], ss[T], '小波段快照 T=%d' % T)
-            self.assertEqual(big_snaps(H[:T + 1], L[:T + 1], bigs2, alive2)[T], bs[T], '大波段快照 T=%d' % T)
+            b2 = big_snaps(H[:T + 1], L[:T + 1], bigs2, alive2)[T]
+            self.assertEqual(b2, bs[T], '大波段快照 T=%d' % T)
+            self.assertEqual(layer_relation(ss2[T], b2), layer_relation(ss[T], bs[T]), '两层关系 T=%d' % T)
+
+    def test_death_bar_is_blank(self):
+        """死亡那根不报（与小波段一致）：没有新波段当场接管的死亡那根为空；有接管时是新波段的第一根。"""
+        bars = self._walk()
+        H = [_px(b[2]) for b in bars]
+        L = [_px(b[3]) for b in bars]
+        ev, _ = small_run(bars)
+        bigs, alive = big_run(H, L, small_waves(ev))
+        bs = big_snaps(H, L, bigs, alive)
+        plain = taken = 0
+        for k, w in enumerate(bigs):
+            nxt = bigs[k + 1] if k + 1 < len(bigs) else alive
+            if nxt is not None and nxt['by_kill'] and nxt['since'] == w['d']:
+                self.assertEqual((bs[w['d']]['dir'], bs[w['d']]['n']), (nxt['dir'], nxt['cnt0']))   # 新波段第一根
+                taken += 1
+            else:
+                self.assertIsNone(bs[w['d']])                                                   # 清掉，不报
+                self.assertEqual(bs[w['d'] - 1]['n'], w['cnt'])                                  # 前一天读数还在
+                plain += 1
+        self.assertGreater(plain, 0)
+        self.assertGreater(taken, 0)
+
+
+class TestPhaseAndRelationP30(unittest.TestCase):
+    """P30（2026-11-27 裁决乙）：两层各自补齐 HL(m) / LH(m) 与同层三态，跨层只对关系、不打分。"""
+
+    def test_small_phase_and_hl(self):
+        # i=3 出生 UP；i=4、i=5 新高；i=6 停顿，i=4 的低点被确认为 HL(2)（晚 2 根），但它早于最近一次新高 → wait
+        # i=7 新高（HL(2) 那根已过去）；i=8 起回落；i=10 确认 i=8 的低点为 HL(3)，晚于最近一次新高 → raised
+        H = [10, 12, 11, 13, 14, 15, 15, 16, 15.5, 15.6, 15.7]
+        L = [9, 10, 10.6, 11, 10.5, 12, 11.2, 11.3, 11.0, 11.4, 11.6]
+        ev, snaps = small_run([('d%d' % i, 0, H[i], L[i], 0) for i in range(len(H))])
+        self.assertEqual([(e['kind'], e['i'], e.get('g')) for e in ev if e['kind'] == 'guard'],
+                         [('guard', 6, 1050), ('guard', 10, 1100)])
+        self.assertEqual((snaps[5]['phase'], snaps[5]['hl_count']), ('advance', 1))
+        self.assertEqual((snaps[6]['phase'], snaps[6]['hl_count'], snaps[6]['no_new_span']), ('wait', 2, 1))
+        self.assertEqual((snaps[7]['phase'], snaps[7]['n']), ('advance', 4))
+        self.assertEqual((snaps[9]['phase'], snaps[9]['no_new_span']), ('wait', 2))
+        self.assertEqual((snaps[10]['phase'], snaps[10]['hl_count'], snaps[10]['no_new_span']), ('raised', 3, 3))
+        self.assertEqual(small_waves(ev)[0]['hl'], 3)
+
+    def test_big_hl_count_and_phase(self):
+        T = TestBigEightSteps
+        H = [_px(x) for x in T.H]
+        L = [_px(x) for x in T.L]
+        bigs, alive = big_run(H, L, T.SW)
+        snaps = big_snaps(H, L, bigs, alive)
+        for i in (5, 6, 7, 8):                      # 大波段停在 i=3 的高点，守护点没换过
+            self.assertEqual((snaps[i]['hl_count'], snaps[i]['phase'], snaps[i]['no_new_span']), (1, 'wait', i - 3))
+        self.assertEqual((snaps[9]['hl_count'], snaps[9]['phase']), (2, 'advance'))   # i=9 过前顶，换位 + 推进
+
+    def test_relation_rules(self):
+        s = dict(dir='UP', n=2, no_new_span=0, wave_age=3, hl_count=1, phase='advance')
+        b = dict(dir='UP', n=9, no_new_span=10, wave_age=40, hl_count=2, phase='wait')
+        self.assertEqual(layer_relation(None, None), dict(rel='none', small_below_big_high=None))
+        self.assertEqual(layer_relation(s, None), dict(rel='small_only', small_below_big_high=None))
+        self.assertEqual(layer_relation(None, b), dict(rel='small_gap', small_below_big_high=None))
+        self.assertEqual(layer_relation(dict(s, dir='DN'), b), dict(rel='counter', small_below_big_high=None))
+        # 小波段出生 3 根，大波段 10 根没刷新 → 这条小波段没过大波段前高
+        self.assertEqual(layer_relation(s, b), dict(rel='same', small_below_big_high=True))
+        # 大波段 2 根前刷新过（在这条小波段出生之后）→ 已经超过
+        self.assertEqual(layer_relation(s, dict(b, no_new_span=2)), dict(rel='same', small_below_big_high=False))
+        self.assertEqual(layer_relation(s, dict(b, no_new_span=3)), dict(rel='same', small_below_big_high=False))
+
+    def test_walk_covers_all_states_and_relation_is_consistent(self):
+        bars = TestBigInheritP28._walk()
+        H = [_px(b[2]) for b in bars]
+        L = [_px(b[3]) for b in bars]
+        ev, ss = small_run(bars)
+        bigs, alive = big_run(H, L, small_waves(ev))
+        bs = big_snaps(H, L, bigs, alive)
+        allb = bigs + [alive]
+        seen = {'small': set(), 'big': set()}
+        rels = set()
+        for i in range(len(bars)):
+            r = layer_relation(ss[i], bs[i])
+            rels.add(r['rel'])
+            self.assertNotEqual(r['rel'], 'small_only')          # 结构上不出现：小波段活着，大波段必然活着
+            for L_, sn in (('small', ss[i]), ('big', bs[i])):
+                if sn is None:
+                    continue
+                seen[L_].add(sn['phase'])
+                self.assertEqual(sn['phase'] == 'advance', sn['no_new_span'] == 0)   # 进 = 本根创新高
+            if r['rel'] != 'same':
+                continue
+            # 独立复算：大波段最近一次刷新（出生那根也算一次）早于这条小波段的出生 → 小波段没过大波段前高
+            cur = next(w for w in allb if w['since'] <= i and (w.get('d') is None or i < w['d']))
+            birth = i - ss[i]['wave_age']
+            last_refresh = max([cur['b']] + [t for t in cur['newbars'] if t <= i])
+            self.assertEqual(r['small_below_big_high'], last_refresh < birth, 'i=%d' % i)
+        self.assertEqual(seen['small'], {'advance', 'raised', 'wait'})
+        self.assertEqual(seen['big'], {'advance', 'raised', 'wait'})
+        self.assertEqual(rels, {'none', 'small_gap', 'same', 'counter'})
+        # 大波段快照里的 hl_count 与本子的换位记录一致
+        for w in allb:
+            end = w['d'] if w.get('d') is not None else len(bars) - 1
+            for i in range(w['since'], end + (0 if w.get('d') is not None else 1)):
+                self.assertEqual(bs[i]['hl_count'], 1 + sum(1 for m in w['moves'] if m['i'] <= i))
 
 
 if __name__ == '__main__':
