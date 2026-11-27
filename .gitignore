@@ -9,6 +9,10 @@ data/
 docs/pictures/
 _shot_*.png
 
+# 归档区（v1.0–v3.0 历史版本 + 原版书籍 + 书页图）只留本机，不进远端
+# 2026-11-27 用户裁决：docs/archive 全部登记忽略
+docs/archive/
+
 # 短视频制作（2026-11-27）：ffmpeg 二进制与中间帧只留本机
 lab/video/ffmpeg_dist/
 lab/video/frames/
