@@ -194,7 +194,9 @@ def render_table(rows):
     h.append('</tr></thead><tbody>')
     for r in rows[1:]:
         r = r + [''] * (n - len(r))
-        h.append('<tr>' + ''.join('<td>%s</td>' % inline(c) for c in r[:n]) + '</tr>')
+        # 纯日期的格子不折行（浏览器会在连字符处断开，把 2021-12-29 挤成两行）
+        h.append('<tr>' + ''.join('<td%s>%s</td>' % (' class="nw"' if re.fullmatch(r'\d{4}-\d{2}-\d{2}', c.strip()) else '', inline(c))
+                                   for c in r[:n]) + '</tr>')
     h.append('</tbody></table>')
     return ''.join(h)
 
@@ -347,6 +349,7 @@ section.chapter{page-break-before:always;}
 ul,ol{margin:5pt 0;padding-left:20pt;}
 li{margin:3pt 0;}
 li table{margin:6pt 0;}
+td.nw{white-space:nowrap;}
 li p{margin:3pt 0;}
 '''
 

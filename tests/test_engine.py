@@ -6,7 +6,8 @@
 - P25 价格比较域：后复权价 ×100 四舍五入 half-up（非银行家）
 - P23 同一根 bar：先确认 HL 上移守护，再按新守护判死
 - L6/L-T4 临终冻结：击穿那根不再加一（final_span = 前一根 no_new_span）
-- P20 盘整出生：停一根即盘整、门禁 = 盘整高值、出生守护 = 盘整低点、born 记第 1 只
+- P20 盘整出生：停一根即盘整、门禁 = 盘整高值、出生守护 = 盘整低点、born 记第 1 只；边界（TestP20Boundary）：
+  内包日、相等价不破、新低那根不算停、V 形不记、作废重来、下跌镜像
 - 大波段八步：过前顶守护换到整段回调最低点、+1 加在大波段自己读数上
 - P28 倒算继承：继承的读数 = 旧大波段死那根小波段已记的只数（不是最终只数）；快照按时点
 - P28 截断重放：数据截到任意一天重跑，那天的大小两层快照 = 全量跑的快照（含 P30 的 hl_count / phase / 两层关系）
@@ -136,6 +137,50 @@ class TestP20Birth(unittest.TestCase):
         L = [ 9,  9,  9.5]
         ev, _ = small_run([('d%d' % i, 0, H[i], L[i], 0) for i in range(3)])
         self.assertEqual(sig(ev), [('born', 2, 'UP', None)])
+
+
+class TestP20Boundary(unittest.TestCase):
+    """盘整认定的边界（4.6.7 伪代码逐条对应；外审第五轮对账 C25 补）。
+    上涨、下跌两张表同时跑：每个用例的预期都把另一张表算在内。"""
+
+    def go(self, H, L):
+        ev, _ = small_run([('d%d' % i, 0, H[i], L[i], 0) for i in range(len(H))])
+        return ev
+
+    def test_inside_bar_is_a_stall(self):
+        # 内包日（最高价更低、最低价更高）：最高价不高于前一根 -> 停一根 -> 盘整成立；下一根上破才出生
+        ev = self.go([12, 11, 13], [9, 10, 10])
+        self.assertEqual(sig(ev), [('born', 2, 'UP', None)])
+        self.assertEqual((ev[0]['zone'], ev[0]['level'], ev[0]['guard'], ev[0]['voids']), ([0, 1], 1200, 900, 0))
+
+    def test_equal_high_does_not_break(self):
+        # 相等的最高价：算停一根（≤），但不算上破（严格 >）；拖到第三根才出生
+        ev = self.go([12, 12, 12, 13], [9, 10, 10, 10])
+        self.assertEqual(sig(ev), [('born', 3, 'UP', None)])
+        self.assertEqual(ev[0]['zone'], [0, 1])            # 盘整区到第一根停顿为止，不往后延
+
+    def test_new_low_bar_is_not_a_stall(self):
+        # 第 3 根创新低（最低 8.5 < 9.9），虽然最高价也不高于前一根，但当根只挪低点、不算停一根。
+        # 若错把它算成停一根，第 4 根（最高 10.6 > 10.5）就会出生；正确结果是全程没有出生。
+        self.assertEqual(self.go([10, 12, 11, 10.5, 10.6, 11], [9, 10, 9.9, 8.5, 8.5, 8.5]), [])
+
+    def test_v_shape_rebound_is_not_recorded(self):
+        # 低点之后每根最高价都高于前一根（V 形回升）：一次停顿都没有，不出生
+        self.assertEqual(self.go([12, 13, 14, 15], [9, 10, 11, 12]), [])
+
+    def test_void_and_rebuild(self):
+        # 第 2 根停顿 -> 盘整成立（高值 12）；第 3 根创新低 -> 作废；第 4 根再停 -> 从新低重数，
+        # 盘整高值 = 10.5，出生守护点 = 新低 8.5，voids = 1
+        ev = self.go([10, 12, 11, 10.5, 10.5, 11], [9, 10, 9.9, 8.5, 8.6, 8.6])
+        self.assertEqual(sig(ev), [('born', 5, 'UP', None)])
+        self.assertEqual((ev[0]['zone'], ev[0]['level'], ev[0]['guard'], ev[0]['voids']), ([3, 4], 1050, 850, 1))
+
+    def test_down_side_mirror(self):
+        # 下跌镜像：第 2 根最低价相等（≥ 前一根）-> 停一根，盘整低值 = 10；第 3 根最低 10 不破（严格 <）；
+        # 第 4 根最低 9 破 -> 下跌小波段出生，守护点 = 盘整高点 13
+        ev = self.go([12, 13, 13, 12, 11, 11], [9, 10, 10, 10, 9, 9])
+        self.assertEqual(sig(ev), [('born', 4, 'DN', None)])
+        self.assertEqual((ev[0]['zone'], ev[0]['level'], ev[0]['guard']), ([1, 2], 1000, 1300))
 
 
 class TestBigEightSteps(unittest.TestCase):

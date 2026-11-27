@@ -2,7 +2,7 @@
 
 一个人的研究台。只做三件事：把 MALF 规则想清楚 → 在真实 A 股日线上跑出证据 → 签署后再写实现。
 
-当前稿：[docs/MALF终极权威定义（A股版）.md](docs/MALF终极权威定义（A股版）.md)（**v3.1，2026-11-26 签署，MALF 权威定义**；2026-11-27 勘误并补 P28 倒算继承细则；封存 README/版本索引里的"当前权威 v3.0"是历史记录，替代关系见当前稿 §2）
+当前稿：[docs/MALF终极权威定义（A股版）.md](docs/MALF终极权威定义（A股版）.md)（**v3.1，2026-11-26 签署，MALF 权威定义**；2026-11-27 勘误并补 P28 倒算继承细则，同日补 P29、P30 两层配合；2026-11-27 外审第五轮（Opus）对账，规则不动、文档与测试补齐（C25）；封存 README/版本索引里的"当前权威 v3.0"是历史记录，替代关系见当前稿 §2）
 
 ## 一张图
 
@@ -25,7 +25,7 @@ flowchart LR
 | `data/processed/` | 脚本产物，一次实跑一个文件夹 | 不手改，删了能重跑 |
 | `lab/` | 实验脚本；`figs/` 是看图用的未编号图；`legacy/` 是旧稿 | 一个脚本只做一件事，只用 Python 标准库 |
 | `malf/` | 权威实现（2026-11-26 定义层签完后建）：`core.py` 引擎、`percentile.py` 分位；`python -m malf` 全样本首跑并自核对。2026-11-27 起倒算继承的读数按时点算（P28）；同日起两层按同一根对齐（P30）：快照带守护序列与三态，另报两层关系 | 是 |
-| `tests/` | 测试：引擎 golden、分位契约、P28 倒算继承、P28 截断重放、P30 两层三态与关系（30 例） | 改引擎必须全绿 |
+| `tests/` | 测试：引擎 golden、分位契约、P28 倒算继承、P28 截断重放、P30 两层三态与关系、P20 盘整边界（36 例） | 改引擎必须全绿 |
 
 ## 规矩
 
@@ -50,9 +50,10 @@ python -m malf data/raw/bars.csv data/processed/first_run_1127r3       # 314 只
 python -m malf data/raw/bars_all.csv data/processed/full_run_1127r3   # 全 A 股（窗口内有 K 线的 5328 只）：引擎 + 分位 -> 图 13；同一次运行还报两层关系四格、三态占比 -> 文档 4.6.8
 python lab/joint_audit.py            # 系统审查：两层各自量到了什么、合在一起多不多给信息 -> 文档 4.6.8 的三张表 -> data/processed/joint_audit/
 python lab/whatif_continue_span.py   # 对照：同向重生「接着数」的波及面（P29 没选的乙）-> data/processed/whatif_continue_span/
+python lab/review5_check.py data/raw/bars_all.csv   # 外审第五轮对账：盘整低点是不是严格分形（4.2.5）、同根事件可达性（4.2.7）、分板块对照（P7）-> data/processed/review5_check/
 python lab/full_dist_cdf.py                                          # 画图 13（读上面两个文件夹）
 sort -t, -k1,1 -k2,2 data/raw/bars_all.csv | python lab/limit_flat_stat.py   # 一字板与相邻两根最高价相等的数量 -> 文档 5.4
-python -m unittest discover -s tests -v  # 验收测试（引擎 golden + 分位契约 + P28 倒算继承与截断重放、P30 两层三态与关系，30 例）
+python -m unittest discover -s tests -v  # 验收测试（引擎 golden + 分位契约 + P28 倒算继承与截断重放、P30 两层三态与关系、P20 盘整边界，36 例）
 ```
 
 ## 数据来历
@@ -61,7 +62,7 @@ python -m unittest discover -s tests -v  # 验收测试（引擎 golden + 分位
 
 `data/raw/_a_share_10y_{raw,qfq,hfq}.parquet`：hithink-finance CLI `db export` 自本地 DuckDB（`data sync` 全量同步，2026-11-26）。2016-11-28 到 2026-11-26 全部 A 股 5581 只日线，三种复权口径各一份。
 
-`data/raw/bars_all.csv`：由 `_a_share_10y_hfq.parquet` 导出，取 2020-01-01 到 2024-12-31，后复权未舍入，代码去 `.SZ` 后缀。库内 5581 只里，这个窗口内有 K 线的是 5328 只（5,561,996 根）。全市场引擎跑这个：`python -m malf data/raw/bars_all.csv data/processed/full_run_1127`。
+`data/raw/bars_all.csv`：由 `_a_share_10y_hfq.parquet` 导出，取 2020-01-01 到 2024-12-31，后复权未舍入，代码去 `.SZ` 后缀。库内 5581 只里，这个窗口内有 K 线的是 5328 只（5,561,996 根）。全市场引擎跑这个：`python -m malf data/raw/bars_all.csv data/processed/full_run_1127r3`（定稿引用数字以 `*_1127r3` 两个文件夹为准）。
 【取舍｜已签】① 现况上市、**不含已退市**（P4 含退市暂无法满足，hithink 库无退市数据；退市可得时补入，自动生效）；② 与旧 `bars.csv` 是同一复权链（逐日比值恒定），仅精度与锚点不同——引擎事件结构 220 只参考标的中 217 只完全一致，3 只（000711、002555、300071）因供应商复权处理差异分叉，属数据差异非引擎 bug。
 
 `lab/nested.py`、`lab/big_from_small.py` 是 2026-11-26 的对照脚本，2026-11-27 已同步成 P28 口径（倒算继承的读数 = 旧大波段死那根小波段已记的只数；产物带 `since` / `cnt0`）。同一份价格下与 `malf/` 逐条一致；它们用未取整价格，和引擎的 P25 取整口径比，314 只里 30 只有取整临界差异（清单 48 条、只数 17 条）。引用数字以 `malf/` 为准。
