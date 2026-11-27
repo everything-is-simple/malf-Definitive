@@ -112,7 +112,7 @@ with open(ASS, 'w', encoding='utf-8') as f:
             'Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, '
             'MarginV, Encoding\n')
     f.write('Style: Default,Microsoft YaHei,42,&H00FFFFFF,&H000000FF,&H00101010,&H80000000,'
-            '0,0,0,0,100,100,0,0,1,3.2,1.4,2,60,60,52,1\n\n')
+            '0,0,0,0,100,100,0,0,1,3.2,1.4,2,60,60,96,1\n\n')
     f.write('[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n')
     for b in blocks:
         ls = b.split('\n')

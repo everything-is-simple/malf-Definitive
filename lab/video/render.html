@@ -154,7 +154,7 @@ DRAW.s0 = function (t, sc, D) {
     if (i < 2) txt(x, '→', bx + bw + gap / 2, by + 96, 34, C.mute, 400, 'center');
     x.restore();
   }
-  txt(x, '全流程依据：docs/MALF终极权威定义（A股版）· 2026-11-27 签署稿', W / 2, H - 66, 19, C.tx3, 400, 'center');
+  txt(x, '全流程依据：docs/MALF终极权威定义（A股版）· 2026-11-27 签署稿', W / 2, H - 40, 18, C.tx3, 400, 'center');
 };
 
 // ---------- S1 上游 ----------
@@ -207,11 +207,11 @@ DRAW.s1 = function (t, sc, D) {
   }
   x.globalAlpha = 1;
   x.globalAlpha = ease((t - 5.0) / 1.0);
-  fillRR(x, 80, H - 178, W - 160, 92, 12, '#101722');
-  x.fillStyle = C.small; x.fillRect(80, H - 178, 4, 92);
-  txt(x, '一句话', 108, H - 140, 20, C.small, 700);
+  fillRR(x, 80, H - 214, W - 160, 92, 12, '#101722');
+  x.fillStyle = C.small; x.fillRect(80, H - 214, 4, 92);
+  txt(x, '一句话', 108, H - 176, 20, C.small, 700);
   wrap(x, '上游只负责一件事：把全市场每只股票每一天的最高价和最低价，摆成一条可比的价格时间序列。后面所有的波段、分位、位置，都只从这两列价推出来。',
-    190, H - 140, W - 320, 30, 21, C.tx2);
+    190, H - 176, W - 320, 30, 21, C.tx2);
   x.globalAlpha = 1;
 };
 
@@ -528,11 +528,11 @@ DRAW.s5 = function (t, sc, D) {
   const kk = ease((t - 9.0) / 0.8);
   if (kk > 0) {
     x.globalAlpha = kk;
-    fillRR(x, 80, H - 168, W - 160, 104, 12, '#101722');
-    x.fillStyle = C.accent; x.fillRect(80, H - 168, 4, 104);
-    txt(x, '结论', 108, H - 124, 21, C.accent, 700);
+    fillRR(x, 80, H - 208, W - 160, 104, 12, '#101722');
+    x.fillStyle = C.accent; x.fillRect(80, H - 208, 4, 104);
+    txt(x, '结论', 108, H - 164, 21, C.accent, 700);
     wrap(x, '四个下游里，只有 arc-pinbar 真的把 MALF 接进了信号链，而且只接了 MINI 层（没有停滞读数、没有分位）。立花义正概念同源但没有可复用实现；达瓦斯明确不接；情绪交易法尺度不同。这说明 MALF v3.1 的下游接入，现在只有一个真的开始了。',
-      190, H - 124, W - 320, 30, 20, C.tx2);
+      190, H - 164, W - 320, 30, 20, C.tx2);
     x.globalAlpha = 1;
   }
 };
@@ -561,14 +561,14 @@ DRAW.s6 = function (t, sc, D) {
   const kk = ease((t - 5.0) / 0.9);
   if (kk > 0) {
     x.globalAlpha = kk;
-    fillRR(x, 200, H - 230, W - 400, 96, 12, '#101722');
-    x.fillStyle = C.accent; x.fillRect(200, H - 230, 4, 96);
-    txt(x, '下一步', 230, H - 194, 20, C.accent, 700);
+    fillRR(x, 200, H - 262, W - 400, 96, 12, '#101722');
+    x.fillStyle = C.accent; x.fillRect(200, H - 262, 4, 96);
+    txt(x, '下一步', 230, H - 226, 20, C.accent, 700);
     wrap(x, '把 arc-pinbar 的 Go 版 MALF-MINI 对齐到 v3.1：补上停滞读数、补上分位、默认打开；这是 MALF 从「规则」走到「有人用」最短的一步。',
-      330, H - 194, W - 560, 30, 20, C.tx2);
+      330, H - 226, W - 560, 30, 20, C.tx2);
     x.globalAlpha = 1;
   }
-  txt(x, 'MALF v3.1 · 数据全市场 · 引擎已实跑 · 下游刚开头', W / 2, H - 70, 20, C.tx3, 400, 'center');
+  txt(x, 'MALF v3.1 · 数据全市场 · 引擎已实跑 · 下游刚开头', W / 2, H - 40, 19, C.tx3, 400, 'center');
 };
 
 // ============================================================
