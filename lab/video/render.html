@@ -1,0 +1,626 @@
+<!doctype html>
+<html lang="zh">
+<head>
+<meta charset="utf-8">
+<title>MALF v3.1 流程短片</title>
+<style>
+  html,body{margin:0;padding:0;background:#0b0f17;overflow:hidden}
+  canvas{display:block}
+</style>
+</head>
+<body>
+<canvas id="c" width="1920" height="1080"></canvas>
+<script>
+// ============================================================
+// MALF v3.1 工作流程短片：上游原始数据 → 加工 → 下游使用
+// 画面时间轴由 data/processed/video/voice/timeline.json 驱动（与配音严格对齐）
+// 画面数字全部来自真实产物，不造假数
+// ============================================================
+const W = 1920, H = 1080;
+const c = document.getElementById('c'), x = c.getContext('2d');
+x.textBaseline = 'alphabetic';
+
+const C = {
+  bg: '#0b0f17', panel: '#141b26', panel2: '#1b2432', line: '#2a3646',
+  tx: '#e9eff8', tx2: '#93a4ba', tx3: '#61728a',
+  up: '#ef4444', dn: '#22c55e', small: '#38bdf8', big: '#f59e0b',
+  guard: '#a78bfa', grid: '#1e2836', accent: '#f0b429', mute: '#475569'
+};
+const F = '"Microsoft YaHei","微软雅黑","PingFang SC","Noto Sans CJK SC",sans-serif';
+
+function rr(p, x0, y0, w, h, r) { p.beginPath(); p.moveTo(x0 + r, y0); p.arcTo(x0 + w, y0, x0 + w, y0 + h, r); p.arcTo(x0 + w, y0 + h, x0, y0 + h, r); p.arcTo(x0, y0 + h, x0, y0, r); p.arcTo(x0, y0, x0 + w, y0, r); p.closePath(); }
+function fillRR(p, x0, y0, w, h, r, col) { rr(p, x0, y0, w, h, r); p.fillStyle = col; p.fill(); }
+function strokeRR(p, x0, y0, w, h, r, col, lw) { rr(p, x0, y0, w, h, r); p.strokeStyle = col; p.lineWidth = lw || 1; p.stroke(); }
+function txt(p, s, x0, y0, size, col, weight, align) {
+  p.font = (weight || 400) + ' ' + size + 'px ' + F;
+  p.fillStyle = col || C.tx; p.textAlign = align || 'left';
+  p.fillText(s, x0, y0); p.textAlign = 'left';
+}
+function wrap(p, s, x0, y0, maxw, lh, size, col, weight) {
+  p.font = (weight || 400) + ' ' + size + 'px ' + F;
+  p.fillStyle = col || C.tx;
+  let line = '', yy = y0;
+  for (const ch of s) {
+    if (p.measureText(line + ch).width > maxw) { p.fillText(line, x0, yy); yy += lh; line = ch; }
+    else line += ch;
+  }
+  if (line) { p.fillText(line, x0, yy); yy += lh; }
+  return yy;
+}
+const ease = t => t < 0 ? 0 : t > 1 ? 1 : t * t * (3 - 2 * t);
+function alpha(t, a, b) { return ease((t - a) / (b - a)); }
+
+// 顶部标题条
+function header(title, sub, idx, total) {
+  x.fillStyle = C.bg; x.fillRect(0, 0, W, H);
+  x.fillStyle = '#111823'; x.fillRect(0, 0, W, 96);
+  x.fillStyle = C.line; x.fillRect(0, 95, W, 1);
+  for (let i = 0; i < total; i++) {
+    const cx = 118 + i * 34;
+    x.beginPath(); x.arc(cx, 48, i === idx ? 9 : 6, 0, 7);
+    x.fillStyle = i === idx ? C.accent : (i < idx ? C.small : C.mute); x.fill();
+    if (i < total - 1) { x.fillStyle = i < idx ? C.small : C.line; x.fillRect(cx + 12, 46, 22, 3); }
+  }
+  txt(x, title, 118 + total * 34 + 14, 60, 40, C.tx, 700);
+  if (sub) txt(x, sub, 118 + total * 34 + 14, 88, 20, C.tx2, 400);
+  txt(x, 'MALF v3.1', W - 60, 46, 22, C.tx3, 600, 'right');
+  txt(x, '工作流程全览', W - 60, 74, 16, C.mute, 400, 'right');
+}
+
+// 场景内进度（按该场景的旁白进度推进）
+function sceneProg(sc, t) {
+  const lines = sc.lines || [];
+  if (!lines.length) return 0;
+  let n = 0;
+  for (const l of lines) if (t >= l.t0 - 0.4) n++;
+  return n / lines.length;
+}
+
+function drawChart(px, py, pw, ph, bars, opts) {
+  const o = opts || {};
+  let lo = Infinity, hi = -Infinity;
+  for (const b of bars) { if (b[3] < lo) lo = b[3]; if (b[2] > hi) hi = b[2]; }
+  const pad = (hi - lo) * 0.10; lo -= pad; hi += pad;
+  const n = bars.length;
+  const bw = pw / n;
+  const Y = v => py + ph - (v - lo) / (hi - lo) * ph;
+  const X = i => px + i * bw + bw / 2;
+  x.strokeStyle = C.grid; x.lineWidth = 1;
+  for (let g = 0; g <= 4; g++) {
+    const yy = py + ph * g / 4;
+    x.beginPath(); x.moveTo(px, yy); x.lineTo(px + pw, yy); x.stroke();
+  }
+  const upto = o.upto === undefined ? n : o.upto;
+  for (let i = 0; i < upto; i++) {
+    const b = bars[i];
+    const up = b[4] >= b[1];
+    const col = up ? C.up : C.dn;
+    x.strokeStyle = col; x.fillStyle = col; x.lineWidth = Math.max(1.4, bw * 0.16);
+    const cx = X(i);
+    x.beginPath(); x.moveTo(cx, Y(b[2])); x.lineTo(cx, Y(b[3])); x.stroke();
+    const y0 = Y(Math.max(b[1], b[4])), y1 = Y(Math.min(b[1], b[4]));
+    x.fillRect(cx - bw * 0.34, y0, Math.max(2.2, bw * 0.68), Math.max(2.2, y1 - y0));
+  }
+  return { X, Y, bw, lo, hi, n };
+}
+
+let A = null, TL = null;
+const QS = new URLSearchParams(location.search);
+const MODE = QS.get('mode') || 'play';
+
+Promise.all([
+  fetch('assets.json').then(r => r.json()),
+  fetch('voice/timeline.json').then(r => r.json())
+]).then(([a, tl]) => { A = a; TL = tl; if (MODE === 'frames') frameExport(); else boot(); });
+
+// ============================================================
+// 场景绘制：每个函数收到 (t, sc, dur) —— t 为场景内相对时间
+// ============================================================
+const DRAW = {};
+
+// ---------- S0 开场 ----------
+DRAW.s0 = function (t, sc, D) {
+  x.fillStyle = C.bg; x.fillRect(0, 0, W, H);
+  x.strokeStyle = '#121a26'; x.lineWidth = 1;
+  for (let i = 0; i < 24; i++) { x.beginPath(); x.moveTo(i * 84, 0); x.lineTo(i * 84, H); x.stroke(); }
+  for (let i = 0; i < 14; i++) { x.beginPath(); x.moveTo(0, i * 84); x.lineTo(W, i * 84); x.stroke(); }
+  const g = x.createRadialGradient(W / 2, 420, 40, W / 2, 420, 620);
+  g.addColorStop(0, 'rgba(56,189,248,0.16)'); g.addColorStop(1, 'rgba(11,15,23,0)');
+  x.fillStyle = g; x.fillRect(0, 0, W, H);
+
+  const k = ease(t / 1.6);
+  txt(x, 'MALF v3.1', W / 2, 330, 116, C.tx, 700, 'center');
+  txt(x, '一条日线，怎样变成可以用的位置读数', W / 2, 400, 36, C.tx2, 400, 'center');
+  x.globalAlpha = ease((t - 0.8) / 1.2);
+  x.fillStyle = C.accent; x.fillRect(W / 2 - 90, 440, 180, 3);
+  x.globalAlpha = 1;
+
+  const items = [
+    ['上游', '5,561,997 根日线', '5,328 只 A 股 · 2020–2024'],
+    ['加工', '268,218 条小波段', '74,124 条大波段 · 逐根快照'],
+    ['下游', '4 个系统', '只读位置，不给动作']
+  ];
+  const bw = 420, gap = 60, x0 = (W - (bw * 3 + gap * 2)) / 2;
+  for (let i = 0; i < 3; i++) {
+    const kk = ease((t - 1.4 - i * 0.5) / 1.1);
+    if (kk <= 0) continue;
+    const bx = x0 + i * (bw + gap), by = 540;
+    x.save(); x.globalAlpha = kk; x.translate(0, (1 - kk) * 26);
+    fillRR(x, bx, by, bw, 176, 14, C.panel);
+    strokeRR(x, bx, by, bw, 176, 14, C.line, 1);
+    txt(x, items[i][0], bx + 26, by + 40, 19, C.accent, 700);
+    txt(x, items[i][1], bx + 26, by + 92, 33, C.tx, 700);
+    txt(x, items[i][2], bx + 26, by + 132, 18, C.tx2, 400);
+    if (i < 2) txt(x, '→', bx + bw + gap / 2, by + 96, 34, C.mute, 400, 'center');
+    x.restore();
+  }
+  txt(x, '全流程依据：docs/MALF终极权威定义（A股版）· 2026-11-27 签署稿', W / 2, H - 66, 19, C.tx3, 400, 'center');
+};
+
+// ---------- S1 上游 ----------
+DRAW.s1 = function (t, sc, D) {
+  header('① 上游：原始数据', '全 A 股后复权日线，只用最高价和最低价', 0, 6);
+  const py = 150;
+  // 左
+  const px = 80, pw = 880;
+  x.globalAlpha = ease(t / 1.0);
+  fillRR(x, px, py, pw, 560, 14, C.panel); strokeRR(x, px, py, pw, 560, 14, C.line, 1);
+  txt(x, '数据怎么进来的', px + 32, py + 46, 25, C.accent, 700);
+  const rows = [
+    ['来源', 'hithink 导出，全 A 股日线'],
+    ['文件', 'data/raw/bars_all.csv'],
+    ['复权', '后复权（hfq），同一复权链'],
+    ['区间', '2020-01-02 → 2024-12-31'],
+    ['价格比较域', '后复权价 ×100，四舍五入（half-up）取整'],
+    ['参与计算', '只用 high / low，不用收盘价定结构'],
+    ['盘整判定', '不用分形：低点后出现「停一根」即成立']
+  ];
+  let yy = py + 92;
+  for (let i = 0; i < rows.length; i++) {
+    const kk = ease((t - 0.3 - i * 0.55) / 0.7);
+    if (kk <= 0) { yy += 66; continue; }
+    x.globalAlpha = kk;
+    txt(x, rows[i][0], px + 32, yy, 19, C.tx3, 600);
+    wrap(x, rows[i][1], px + 180, yy, pw - 220, 28, 20, C.tx);
+    x.fillStyle = '#1c2534'; x.fillRect(px + 32, yy + 14, pw - 64, 1);
+    yy += 66;
+  }
+  x.globalAlpha = 1;
+  // 右
+  const rx = 1010, rw = 830;
+  x.globalAlpha = ease((t - 0.6) / 1.0);
+  fillRR(x, rx, py, rw, 560, 14, C.panel); strokeRR(x, rx, py, rw, 560, 14, C.line, 1);
+  txt(x, '真实日线（000001 平安银行）', rx + 28, py + 42, 21, C.accent, 700);
+  const heroN = A.hero.bars.length;
+  drawChart(rx + 28, py + 66, rw - 56, 250, A.hero.bars, { upto: Math.min(heroN, Math.floor(ease((t - 0.8) / 3.2) * heroN) + 10) });
+  txt(x, '后复权价 · 逐根揭示', rx + 28, py + 344, 17, C.tx3, 400);
+  const nums = [['5,561,997', '根日线', 'bars_all.csv'], ['5,328', '只有 K 线的标的', '2020–2024 有行情'], ['5,581', '只入库（含已退市）', '退市股不在池内']];
+  for (let i = 0; i < nums.length; i++) {
+    const kk = ease((t - 3.0 - i * 0.6) / 1.0);
+    if (kk <= 0) continue;
+    const bx = rx + 28 + i * 258;
+    x.globalAlpha = kk;
+    fillRR(x, bx, py + 370, 240, 150, 12, C.panel2);
+    txt(x, nums[i][0], bx + 20, py + 428, 40, C.tx, 700);
+    txt(x, nums[i][1], bx + 20, py + 470, 18, C.tx2, 400);
+    txt(x, nums[i][2], bx + 20, py + 500, 16, C.tx3, 400);
+  }
+  x.globalAlpha = 1;
+  x.globalAlpha = ease((t - 5.0) / 1.0);
+  fillRR(x, 80, H - 178, W - 160, 92, 12, '#101722');
+  x.fillStyle = C.small; x.fillRect(80, H - 178, 4, 92);
+  txt(x, '一句话', 108, H - 140, 20, C.small, 700);
+  wrap(x, '上游只负责一件事：把全市场每只股票每一天的最高价和最低价，摆成一条可比的价格时间序列。后面所有的波段、分位、位置，都只从这两列价推出来。',
+    190, H - 140, W - 320, 30, 21, C.tx2);
+  x.globalAlpha = 1;
+};
+
+// ---------- S2 小波段 ----------
+DRAW.s2 = function (t, sc, D) {
+  header('② 加工 · 小波段层', '从一根日线到一个有生有死的小波段', 1, 6);
+  const ev = A.hero.events, bars = A.hero.bars;
+  const px = 80, py = 152, pw = 1200, ph = 388;
+  fillRR(x, px - 16, py - 16, pw + 32, ph + 32, 12, C.panel);
+  txt(x, '真实 K 线（000001）· 小波段事件逐步揭示', px, py - 32, 20, C.accent, 700);
+
+  const revealTo = Math.min(bars.length, Math.floor(ease(t / 7.0) * bars.length));
+  const g = drawChart(px, py, pw, ph, bars, { upto: Math.max(12, revealTo) });
+
+  for (const e of ev) {
+    if (e.kind !== 'born' || e.i > revealTo) continue;
+    const kk = ease((t - (e.i / bars.length) * 7.0) / 0.6);
+    if (kk <= 0) continue;
+    // 盘整区：画成图底一条窄带，不遮 K 线
+    const zx0 = g.X(e.zone[0]) - g.bw / 2, zw = (e.zone[1] - e.zone[0] + 1) * g.bw;
+    x.globalAlpha = kk * 0.55;
+    x.fillStyle = C.small;
+    x.fillRect(zx0, py + ph - 7, zw, 7);
+    x.globalAlpha = kk * 0.9;
+    x.strokeStyle = C.small; x.lineWidth = 1.5;
+    x.beginPath(); x.moveTo(zx0, py + ph - 8); x.lineTo(zx0 + zw, py + ph - 8); x.stroke();
+    x.globalAlpha = 1;
+  }
+  for (const e of ev) {
+    if (e.i > revealTo) continue;
+    const et = (e.i / bars.length) * 7.0;
+    const kk = ease((t - et) / 0.5);
+    if (kk <= 0) continue;
+    x.globalAlpha = kk;
+    if (e.kind === 'born') {
+      const cx = g.X(e.i), up = e.dir === 'UP';
+      const cy = up ? g.Y(g.hi) + 18 : g.Y(g.lo) - 18;
+      x.fillStyle = up ? C.up : C.dn;
+      x.beginPath();
+      if (up) { x.moveTo(cx, cy - 15); x.lineTo(cx - 8, cy); x.lineTo(cx + 8, cy); }
+      else { x.moveTo(cx, cy + 15); x.lineTo(cx - 8, cy); x.lineTo(cx + 8, cy); }
+      x.closePath(); x.fill();
+      txt(x, '生', cx, up ? cy - 22 : cy + 34, 15, up ? C.up : C.dn, 700, 'center');
+    } else if (e.kind === 'new') {
+      // 只在只数变化处标一次，避免密密麻麻
+      if (e.n % 3 !== 0 && e.n !== 1) { x.globalAlpha = 1; continue; }
+      const cx = g.X(e.i), up = e.dir === 'UP';
+      const cy = up ? g.Y(g.hi) - 10 : g.Y(g.lo) + 22;
+      txt(x, '#' + e.n, cx, cy, 16, up ? C.up : C.dn, 700, 'center');
+    } else if (e.kind === 'guard') {
+      const cx = g.X(e.i);
+      x.strokeStyle = C.guard; x.lineWidth = 1.5; x.setLineDash([4, 4]);
+      x.beginPath(); x.moveTo(g.X(e.at), g.Y(e.g)); x.lineTo(cx + g.bw / 2, g.Y(e.g)); x.stroke();
+      x.setLineDash([]);
+    } else if (e.kind === 'dead') {
+      const cx = g.X(e.i);
+      x.strokeStyle = C.accent; x.lineWidth = 2.4;
+      x.beginPath();
+      x.moveTo(cx - 6, g.Y(g.lo) - 6); x.lineTo(cx + 6, g.Y(g.lo) + 6);
+      x.moveTo(cx + 6, g.Y(g.lo) - 6); x.lineTo(cx - 6, g.Y(g.lo) + 6);
+      x.stroke();
+    }
+    x.globalAlpha = 1;
+  }
+  // 图例
+  const lg = [['▲ 小波段出生', C.tx2], ['#n 新高第几只', C.tx2], ['┄ 守护点上移', C.guard], ['✕ 击穿=死亡', C.accent], ['▬ 盘整区', C.small]];
+  let lx = px + 4;
+  for (const [s, col] of lg) {
+    x.fillStyle = col; x.fillRect(lx, py + ph + 30, 16, 3);
+    txt(x, s, lx + 24, py + ph + 38, 15, C.tx3, 400);
+    lx += x.measureText(s).width + 48;
+  }
+
+  const rx = 1330, rw = 520;
+  fillRR(x, rx, py - 16, rw, ph + 32, 12, C.panel);
+  txt(x, '小波段怎么算（O2 顺序）', rx + 24, py + 16, 20, C.small, 700);
+  const rules = [
+    ['出生', '止跌后上破盘整高值那根，记第 1 只'],
+    ['推进', '每刷新一次新高，记一只'],
+    ['守护', 'k=2 分形确认 HL，守护点上移'],
+    ['死亡', '击穿守护点当天结束，新波段过至少 2 根才出生']
+  ];
+  let yy = py + 62;
+  for (let i = 0; i < rules.length; i++) {
+    const kk = ease((t - 1.2 - i * 1.2) / 0.7);
+    x.globalAlpha = kk;
+    fillRR(x, rx + 24, yy - 22, 74, 28, 6, '#1d2836');
+    txt(x, rules[i][0], rx + 24 + 37, yy, 17, C.small, 700, 'center');
+    wrap(x, rules[i][1], rx + 112, yy, rw - 140, 26, 18, C.tx);
+    yy += 84;
+    x.globalAlpha = 1;
+  }
+
+  const by = 590;
+  fillRR(x, 64, by, W - 128, 250, 12, C.panel);
+  txt(x, '这台引擎在全市场跑出来的数（2026-11-27 实跑）', 96, by + 44, 22, C.accent, 700);
+  const nums = [['268,218', '小波段出生事件', C.small], ['264,249', '小波段死亡事件', C.small],
+  ['3 / 4', '最终只数中位（涨/跌）', C.tx], ['21.7%', '只记 1 只就死', C.accent]];
+  for (let i = 0; i < nums.length; i++) {
+    const kk = ease((t - 7.5 - i * 0.9) / 0.8);
+    if (kk <= 0) continue;
+    const bx = 96 + i * 440;
+    x.globalAlpha = kk;
+    txt(x, nums[i][0], bx, by + 118, 52, nums[i][2], 700);
+    txt(x, nums[i][1], bx, by + 156, 19, C.tx2, 400);
+    x.globalAlpha = 1;
+  }
+  x.globalAlpha = ease((t - 11.5) / 1.0);
+  txt(x, '只数中位 3 意味着：多数小波段一辈子只创新高三四次就死了。这正是它「快」的地方。', 96, by + 212, 21, C.tx2, 400);
+  x.globalAlpha = 1;
+};
+
+// ---------- S3 大波段 ----------
+DRAW.s3 = function (t, sc, D) {
+  header('③ 加工 · 大波段层', '同一条价格线，跑第二遍规则', 2, 6);
+  const bars = A.hero.bars, big = A.hero.big;
+  const px = 80, py = 160, pw = 1180, ph = 372;
+  fillRR(x, px - 16, py - 16, pw + 32, ph + 32, 12, C.panel);
+  txt(x, '同一条 K 线，大波段层（粗色带）盖在上面', px, py - 32, 20, C.accent, 700);
+
+  const revealTo = Math.min(bars.length, Math.floor(ease(t / 6.5) * bars.length));
+  const g = drawChart(px, py, pw, ph, bars, { upto: Math.max(12, revealTo) });
+  for (const w of big) {
+    if (w.b > revealTo) continue;
+    const et = (w.b / bars.length) * 6.5;
+    const kk = ease((t - et) / 0.6);
+    if (kk <= 0) continue;
+    const up = w.dir === 'UP';
+    const end = w.d === null ? Math.min(revealTo, bars.length - 1) : w.d;
+    x.globalAlpha = kk * 0.20;
+    x.fillStyle = up ? C.up : C.dn;
+    const bx0 = Math.max(px, g.X(w.b) - g.bw / 2);
+    const bx1 = Math.min(px + pw, g.X(end) + g.bw / 2);
+    x.fillRect(bx0, py + 6, Math.max(0, bx1 - bx0), ph - 12);
+    x.globalAlpha = 1;
+    const lx = Math.min(px + pw - 96, g.X(w.b) + 8);
+    txt(x, (up ? '大↑ ' : '大↓ ') + '#' + w.cnt, lx, up ? py + 30 : py + ph - 12, 17, up ? C.up : C.dn, 700);
+    for (const m of w.moves) {
+      if (m.i > revealTo) continue;
+      const k2 = ease((t - (m.i / bars.length) * 6.5) / 0.5);
+      if (k2 <= 0) continue;
+      x.globalAlpha = k2;
+      x.strokeStyle = C.guard; x.lineWidth = 2; x.setLineDash([6, 4]);
+      x.beginPath(); x.moveTo(Math.max(px, g.X(m.i - 10)), g.Y(m.g)); x.lineTo(Math.min(px + pw, g.X(m.i)), g.Y(m.g)); x.stroke();
+      x.setLineDash([]);
+      x.globalAlpha = 1;
+    }
+  }
+
+  const rx = 1320, rw = 530;
+  fillRR(x, rx, py - 16, rw, ph + 32, 12, C.panel);
+  txt(x, '大波段的四条细则（已签署）', rx + 24, py + 18, 21, C.big, 700);
+  const rules = [
+    ['来源', '大波段从小波段推出来，不是另画一套图'],
+    ['前顶', '前顶 = 上一条同向小波段'],
+    ['+1', '过前顶那根的 +1，加在大波段自己的读数上'],
+    ['换位', '换守护点 = 整段回调的最低点'],
+    ['继承', '旧大波段死时，新大波段倒算继承读数（38.3%）']
+  ];
+  let yy = py + 58;
+  for (let i = 0; i < rules.length; i++) {
+    const kk = ease((t - 1.0 - i * 1.1) / 0.7);
+    x.globalAlpha = kk;
+    fillRR(x, rx + 24, yy - 21, 62, 27, 6, '#25201a');
+    txt(x, rules[i][0], rx + 24 + 31, yy, 16, C.big, 700, 'center');
+    wrap(x, rules[i][1], rx + 100, yy, rw - 128, 25, 17, C.tx);
+    yy += 70;
+    x.globalAlpha = 1;
+  }
+
+  const by = 590;
+  fillRR(x, 64, by, W - 128, 250, 12, C.panel);
+  txt(x, '大波段层在全市场的数', 96, by + 44, 22, C.accent, 700);
+  const nums = [['74,124', '大波段死亡事件'], ['5 / 7', '最终只数中位（涨/跌）'],
+  ['28,426', '倒算继承（占 38.3%）'], ['15', '临终未推进时长中位（根）']];
+  for (let i = 0; i < nums.length; i++) {
+    const kk = ease((t - 8.0 - i * 0.9) / 0.8);
+    if (kk <= 0) continue;
+    const bx = 96 + i * 440;
+    x.globalAlpha = kk;
+    txt(x, nums[i][0], bx, by + 118, 52, C.big, 700);
+    txt(x, nums[i][1], bx, by + 156, 19, C.tx2, 400);
+    x.globalAlpha = 1;
+  }
+  x.globalAlpha = ease((t - 12.0) / 1.0);
+  txt(x, '两层各数各的：大波段数得慢、活得久；小波段数得快、死得早。谁也替不了谁报。', 96, by + 212, 21, C.tx2, 400);
+  x.globalAlpha = 1;
+};
+
+// ---------- S4 快照 + 分位 ----------
+DRAW.s4 = function (t, sc, D) {
+  header('④ 两层快照与分位', '每根日线都能读到的位置信息', 3, 6);
+  const st = A.stats;
+  const py = 145, ph = 430;
+  const px = 80, pw = 700;
+  fillRR(x, px, py, pw, ph, 14, C.panel); strokeRR(x, px, py, pw, ph, 14, C.line, 1);
+  txt(x, '一根日线上的两层快照', px + 28, py + 44, 24, C.accent, 700);
+  const flds = [['dir', '方向 UP / DN'], ['n', '推进只数（新高第几只）'], ['no_new_span', '未推进时长（根）'],
+  ['wave_age', '这条波段活了多久'], ['hl_count', 'HL(m) / LH(m) 第几次'], ['phase', '进 / 守已抬 / 等']];
+  let yy = py + 88;
+  for (let i = 0; i < flds.length; i++) {
+    const kk = ease((t - 0.5 - i * 1.0) / 0.6);
+    x.globalAlpha = kk;
+    txt(x, flds[i][0], px + 30, yy, 21, C.small, 700);
+    txt(x, flds[i][1], px + 250, yy, 19, C.tx2, 400);
+    x.fillStyle = '#1c2534'; x.fillRect(px + 30, yy + 13, pw - 60, 1);
+    yy += 56;
+    x.globalAlpha = 1;
+  }
+
+  const cx0 = 830, cw = 520;
+  fillRR(x, cx0, py, cw, ph, 14, C.panel); strokeRR(x, cx0, py, cw, ph, 14, C.line, 1);
+  txt(x, '两层在同一根上的关系', cx0 + 28, py + 44, 24, C.accent, 700);
+  const rel = [['同向', st.cover['同向'][1], C.small], ['小空大在', st.cover['小空大在'][1], C.big],
+  ['小逆大', st.cover['小逆大'][1], C.guard], ['都空', st.cover['都空'][1], C.mute]];
+  let yy2 = py + 96;
+  for (let i = 0; i < rel.length; i++) {
+    const kk = ease((t - 6.5 - i * 1.0) / 0.6);
+    if (kk <= 0) continue;
+    x.globalAlpha = kk;
+    txt(x, rel[i][0], cx0 + 30, yy2 + 20, 20, C.tx, 600);
+    const bw2 = (cw - 160) * rel[i][1] / 55;
+    fillRR(x, cx0 + 140, yy2, bw2, 26, 5, rel[i][2]);
+    txt(x, rel[i][1].toFixed(1) + '%', cx0 + 148 + bw2, yy2 + 21, 19, C.tx, 700);
+    yy2 += 62;
+    x.globalAlpha = 1;
+  }
+  x.globalAlpha = ease((t - 11.0) / 0.8);
+  txt(x, '同向里面，69.1% 已经过大波段前高，', cx0 + 30, yy2 + 22, 17, C.tx2, 400);
+  txt(x, '30.9% 还在大波段前高之下。', cx0 + 30, yy2 + 46, 17, C.tx2, 400);
+  x.globalAlpha = 1;
+
+  const rx = 1400, rw = 440;
+  fillRR(x, rx, py, rw, ph, 14, C.panel); strokeRR(x, rx, py, rw, ph, 14, C.line, 1);
+  txt(x, '位置分位', rx + 28, py + 44, 24, C.accent, 700);
+  const q = [['推进分位', '这只数排在同类历史波段里的位置'],
+  ['停滞分位', '这段停滞排在同类历史波段里的位置'],
+  ['样本池', '已死的同类波段，池不足 30 条就不给数'],
+  ['时点', '只用当天之前死的波段算，无未来函数']];
+  let yy3 = py + 96;
+  for (let i = 0; i < q.length; i++) {
+    const kk = ease((t - 8.0 - i * 1.0) / 0.6);
+    x.globalAlpha = kk;
+    txt(x, q[i][0], rx + 28, yy3, 20, C.tx, 700);
+    wrap(x, q[i][1], rx + 28, yy3 + 26, rw - 56, 24, 16, C.tx2);
+    yy3 += 80;
+    x.globalAlpha = 1;
+  }
+
+  const by = 610;
+  fillRR(x, 64, by, W - 128, 180, 12, C.panel);
+  txt(x, '全市场大波段采样 86,913 点的分位读数', 96, by + 42, 22, C.accent, 700);
+  const nums = [['24.1%', '推进分位 ≥ 0.9 的比例', C.small], ['0.83%', '停滞分位 = 1 的比例', C.big],
+  ['18.0%', '停滞分位 ≥ 0.9 的比例', C.tx]];
+  for (let i = 0; i < nums.length; i++) {
+    const kk = ease((t - 12.5 - i * 1.0) / 0.8);
+    if (kk <= 0) continue;
+    const bx = 96 + i * 580;
+    x.globalAlpha = kk;
+    txt(x, nums[i][0], bx, by + 112, 46, nums[i][2], 700);
+    txt(x, nums[i][1], bx, by + 148, 18, C.tx2, 400);
+    x.globalAlpha = 1;
+  }
+};
+
+// ---------- S5 下游 ----------
+DRAW.s5 = function (t, sc, D) {
+  header('⑤ 下游：四个系统的接入状态', 'MALF 只是位置读数，谁接谁由下游自己定', 4, 6);
+  const cards = [
+    { name: 'arc-pinbar', tag: '价格行为 · Pinbar', col: C.small, st: '已接入，但只到 MINI 层', stcol: C.accent,
+      pts: ['MALF 守护点 → 判定「明显关键位」', 'MALF 方向 + new_count → 判定「顺势」', 'MALF 守护点 → 目标价',
+        '未接：停滞读数是空函数，分位完全没有', 'kernel 默认 UseMALF=false'],
+      ev: '2026-11-23/24 真跑过 4 次，信号 914 / 130 / 130 / 914 条' },
+    { name: '立花义正', tag: '顺大势 · 逆小势', col: C.big, st: '概念对应，未做量化对接', stcol: C.tx2,
+      pts: ['原书：顺势而为 + 逆向操作法', '专章讲「大波段和小波段」：牺牲小波段换大波段', '与 MALF 两层结构同源，但用词不同',
+        '原书没有「顺大势逆小势」这句，是后世概括', '本机现有资料：原书 + 交易谱，无可复用实现'],
+      ev: '已产出的量化成果在 G 盘，I 盘当前目录没有工作成果目录' },
+    { name: 'darvas-box', tag: '箱体 · 动量', col: C.guard, st: '明确不接 MALF 信号', stcol: C.tx3,
+      pts: ['单一理论原则：只做达瓦斯箱体理论', '禁用清单里写着不引入 MALF / 立花 / 均线 / MACD', '唯一豁免：吸收「寿命统计方法 + 趋势分级」',
+        '涨幅轨未建、双轨 p_life 未接引擎、市场层挂起', '所以它不是 MALF 的下游，是边界对照'],
+      ev: '文档写得很清楚：只引统计方法，不引 MALF 的信号维度' },
+    { name: '情绪交易法', tag: '打板 · 市场情绪', col: C.up, st: '尚未接通', stcol: C.tx3,
+      pts: ['大盘情绪监控表是手工表格', '关注的是市场/板块层，不是个股位置', 'MALF 现在是标的层，尺度对不上',
+        '情绪周期是时间维度，MALF 不含时间（已裁决）'],
+      ev: '接的话需要另一层：市场广度聚合，MALF 目前没有' }
+  ];
+  const cw = 860, ch = 300, gy = 30;
+  for (let i = 0; i < 4; i++) {
+    const kk = ease((t - 0.5 - i * 1.6) / 0.8);
+    if (kk <= 0) continue;
+    const bx = 80 + (i % 2) * (cw + 40), by = 140 + Math.floor(i / 2) * (ch + gy);
+    const cd = cards[i];
+    x.save(); x.globalAlpha = kk; x.translate(0, (1 - kk) * 18);
+    fillRR(x, bx, by, cw, ch, 13, C.panel); strokeRR(x, bx, by, cw, ch, 13, C.line, 1);
+    x.fillStyle = cd.col; x.fillRect(bx, by, 4, ch);
+    txt(x, cd.name, bx + 26, by + 42, 30, C.tx, 700);
+    txt(x, cd.tag, bx + 26, by + 70, 17, cd.col, 600);
+    x.font = '700 16px ' + F;
+    const bw2 = x.measureText(cd.st).width + 34;
+    fillRR(x, bx + cw - bw2 - 22, by + 22, bw2, 30, 7, '#1d2836');
+    txt(x, cd.st, bx + cw - bw2 - 22 + bw2 / 2, by + 43, 16, cd.stcol, 700, 'center');
+    let yy = by + 108;
+    for (let j = 0; j < cd.pts.length; j++) {
+      const neg = cd.pts[j].startsWith('未接') || cd.pts[j].startsWith('所以') || cd.pts[j].startsWith('接的话');
+      x.fillStyle = neg ? C.tx3 : cd.col;
+      x.beginPath(); x.arc(bx + 32, yy - 6, 3.5, 0, 7); x.fill();
+      txt(x, cd.pts[j], bx + 48, yy, 17, neg ? C.tx3 : C.tx2, 400);
+      yy += 31;
+    }
+    x.fillStyle = '#161e2a'; x.fillRect(bx + 26, by + ch - 58, cw - 52, 40);
+    txt(x, cd.ev, bx + 40, by + ch - 32, 15, C.tx3, 400);
+    x.restore();
+  }
+  const kk = ease((t - 9.0) / 0.8);
+  if (kk > 0) {
+    x.globalAlpha = kk;
+    fillRR(x, 80, H - 168, W - 160, 104, 12, '#101722');
+    x.fillStyle = C.accent; x.fillRect(80, H - 168, 4, 104);
+    txt(x, '结论', 108, H - 124, 21, C.accent, 700);
+    wrap(x, '四个下游里，只有 arc-pinbar 真的把 MALF 接进了信号链，而且只接了 MINI 层（没有停滞读数、没有分位）。立花义正概念同源但没有可复用实现；达瓦斯明确不接；情绪交易法尺度不同。这说明 MALF v3.1 的下游接入，现在只有一个真的开始了。',
+      190, H - 124, W - 320, 30, 20, C.tx2);
+    x.globalAlpha = 1;
+  }
+};
+
+// ---------- S6 收尾 ----------
+DRAW.s6 = function (t, sc, D) {
+  x.fillStyle = C.bg; x.fillRect(0, 0, W, H);
+  txt(x, '现在到哪一步了', W / 2, 190, 60, C.tx, 700, 'center');
+  const items = [
+    ['规则', '已定稿并签署', 'v3.1 条款分继承 / 裁决 / 待确认，P29、P30 全部落定', C.dn],
+    ['引擎', '全市场实跑通过', '5328 只标的逐根快照，36 例测试全绿，截断重放与全量一致', C.dn],
+    ['下游', '只有一个真开始', 'arc-pinbar 接了 MINI 层；停滞读数与分位还是空的', C.accent]
+  ];
+  for (let i = 0; i < items.length; i++) {
+    const kk = ease((t - 0.6 - i * 1.2) / 0.8);
+    if (kk <= 0) continue;
+    x.globalAlpha = kk;
+    const bx = 200, by = 280 + i * 132;
+    fillRR(x, bx, by, W - 400, 106, 12, C.panel);
+    x.fillStyle = items[i][3]; x.fillRect(bx, by, 4, 106);
+    txt(x, items[i][0], bx + 30, by + 40, 18, C.tx3, 700);
+    txt(x, items[i][1], bx + 30, by + 76, 28, C.tx, 700);
+    txt(x, items[i][2], bx + 250, by + 60, 19, C.tx2, 400);
+    x.globalAlpha = 1;
+  }
+  const kk = ease((t - 5.0) / 0.9);
+  if (kk > 0) {
+    x.globalAlpha = kk;
+    fillRR(x, 200, H - 230, W - 400, 96, 12, '#101722');
+    x.fillStyle = C.accent; x.fillRect(200, H - 230, 4, 96);
+    txt(x, '下一步', 230, H - 194, 20, C.accent, 700);
+    wrap(x, '把 arc-pinbar 的 Go 版 MALF-MINI 对齐到 v3.1：补上停滞读数、补上分位、默认打开；这是 MALF 从「规则」走到「有人用」最短的一步。',
+      330, H - 194, W - 560, 30, 20, C.tx2);
+    x.globalAlpha = 1;
+  }
+  txt(x, 'MALF v3.1 · 数据全市场 · 引擎已实跑 · 下游刚开头', W / 2, H - 70, 20, C.tx3, 400, 'center');
+};
+
+// ============================================================
+// 时间轴与渲染
+// ============================================================
+function renderAt(t) {
+  const sc = TL.scenes.find(s => t >= s.t0 && t < s.t0 + s.dur) || TL.scenes[TL.scenes.length - 1];
+  const local = t - sc.t0;
+  DRAW[sc.id](local, sc, sc.dur);
+  const p = Math.min(1, t / TL.total);
+  x.fillStyle = '#141d2a'; x.fillRect(0, H - 6, W, 6);
+  x.fillStyle = C.accent; x.fillRect(0, H - 6, W * p, 6);
+}
+
+let SEEK_T = null;
+function boot() {
+  const t0 = performance.now();
+  let frames = 0;
+  function loop() {
+    const t = SEEK_T !== null ? SEEK_T : (performance.now() - t0) / 1000;
+    renderAt(t);
+    frames++;
+    if (frames % 30 === 0) { window.__frames = frames; window.__t = t; }
+    if (SEEK_T === null && t < TL.total + 1.0) requestAnimationFrame(loop);
+    else { window.__done = true; window.__frames = frames; }
+  }
+  requestAnimationFrame(loop);
+}
+window.__seek = function (t) { SEEK_T = t; renderAt(t); return t; };
+
+async function frameExport() {
+  window.__ready = true;
+  const FPS = Number(QS.get('fps') || 30);
+  const START = Number(QS.get('start') || 0);
+  const n = Math.ceil(TL.total * FPS);
+  const times = [];
+  for (let i = START; i < n; i++) times.push(i / FPS);
+  for (const t of times) {
+    try {
+      renderAt(t);
+      const blob = await new Promise(res => c.toBlob(res, 'image/jpeg', 0.95));
+      await fetch('/frame?t=' + t, { method: 'POST', body: blob });
+    } catch (e) {
+      await fetch('/log', { method: 'POST', body: 'ERR ' + t + ' ' + (e && e.message) });
+    }
+  }
+  await fetch('/frames-done', { method: 'POST' });
+}
+window.onerror = function (m, s, l) {
+  try { fetch('/log', { method: 'POST', body: 'JSERR ' + m + ' @' + l }); } catch (e) { }
+};
+window.__ready = true;
+</script>
+</body>
+</html>

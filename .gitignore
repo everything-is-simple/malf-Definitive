@@ -8,3 +8,13 @@ __pycache__/
 data/
 docs/pictures/
 _shot_*.png
+
+# 短视频制作（2026-11-27）：ffmpeg 二进制与中间帧只留本机
+lab/video/ffmpeg_dist/
+lab/video/frames/
+lab/video/frames_seq/
+lab/video/snap/
+lab/video/check/
+lab/video/*.log
+lab/video/frametimes.txt
+lab/video/ffmpeg-ess.7z
