@@ -113,6 +113,8 @@ def main():
         borns = [e for e in ev if e['kind'] == 'born']
         deaths = [e for e in ev if e['kind'] == 'dead']
         big_all = bigs + ([alive] if alive is not None else [])
+        # since 升序才能 bisect；P28 倒算继承的 since = 死亡那根，所以必须先排序
+        big_all.sort(key=lambda w: w['since'])
         for w in big_all:
             if w.get('d') is not None:
                 w['final_span'] = w.get('final_span') or big_final_span(w, snaps_b)
@@ -122,8 +124,8 @@ def main():
         bb = [w['since'] for w in big_all]
         import bisect
 
-        def next_after(lst, i0):
-            j = bisect.bisect_right(lst, i0)
+        def next_after(lst, i0, left=False):
+            j = bisect.bisect_left(lst, i0) if left else bisect.bisect_right(lst, i0)
             return j if j < len(lst) else None
 
         # A 小波段出生
@@ -185,7 +187,8 @@ def main():
             for h in HZ:
                 if i0 + h >= n:
                     continue
-                nxt = next_after(bb, i0)
+                # bisect_left：把 P28 当根倒算继承的新大波段算进来（gap 可为 0）
+                nxt = next_after(bb, i0, left=True)
                 hit = nxt is not None and bb[nxt] - i0 <= h
                 gap = (bb[nxt] - i0) if hit else None
                 same = (big_all[nxt]['dir'] == w['dir']) if hit else None
