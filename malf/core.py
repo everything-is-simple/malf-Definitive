@@ -49,8 +49,13 @@ def _px(x):
     return int((Decimal(str(x)) * 100).quantize(Decimal('1'), rounding=ROUND_HALF_UP))
 
 
-def small_run(bars):
-    """bars: (date, open, high, low, close)。high/low 先经 _px 量化（P25）再比较。"""
+def small_run(bars, park_min=1, frac_k=2):
+    """bars: (date, open, high, low, close)。high/low 先经 _px 量化（P25）再比较。
+
+    park_min / frac_k 只给**观察实验**用（lab/param_sensitivity.py）；
+    默认 park_min=1、frac_k=2 即现行规则（P20 盘整"至少一根"、P1 分形 k=2），
+    改默认值等于改规则，必须走裁决，不能在这里动。
+    """
     n = len(bars)
     H = [_px(b[2]) for b in bars]
     L = [_px(b[3]) for b in bars]
@@ -73,7 +78,8 @@ def small_run(bars):
                 if up['consol'] is not None:
                     up['consol'] = None
                     up['voids'] += 1
-            elif up['consol'] is None and i > 0 and H[i] <= H[i - 1]:
+            elif up['consol'] is None and i >= park_min and \
+                    all(H[t] <= H[t - 1] for t in range(i - park_min + 1, i + 1)):
                 up['consol'] = max(H[up['low']:i + 1])
                 up['zone'] = (up['low'], i)
             if H[i] > H[dn['high']]:
@@ -81,7 +87,8 @@ def small_run(bars):
                 if dn['consol'] is not None:
                     dn['consol'] = None
                     dn['voids'] += 1
-            elif dn['consol'] is None and i > 0 and L[i] >= L[i - 1]:
+            elif dn['consol'] is None and i >= park_min and \
+                    all(L[t] >= L[t - 1] for t in range(i - park_min + 1, i + 1)):
                 dn['consol'] = min(L[dn['high']:i + 1])
                 dn['zone'] = (dn['high'], i)
             up_break = up['consol'] is not None and H[i] > up['consol']
@@ -109,15 +116,16 @@ def small_run(bars):
                 state['ext'] = H[i] if u else L[i]
                 state['last_new'] = i
                 ev.append(dict(kind='new', i=i, dir=state['dir'], n=state['n']))
-            if (i - 2 > state['last_frac'] and all(L[i - 2] < L[t] for t in (i - 4, i - 3, i - 1, i))) if u else \
-               (i - 2 > state['last_frac'] and all(H[i - 2] > H[t] for t in (i - 4, i - 3, i - 1, i))):
-                cand = L[i - 2] if u else H[i - 2]
-                state['last_frac'] = i - 2      # 分形已确认（三态比的是这根，不是确认那根）
+            if i - frac_k >= frac_k and i - frac_k > state['last_frac'] and \
+                    (all(L[i - frac_k] < L[t] for t in range(i - 2 * frac_k, i + 1) if t != i - frac_k) if u else
+                     all(H[i - frac_k] > H[t] for t in range(i - 2 * frac_k, i + 1) if t != i - frac_k)):
+                cand = L[i - frac_k] if u else H[i - frac_k]
+                state['last_frac'] = i - frac_k      # 分形已确认（三态比的是这根，不是确认那根）
                 # 4.2.2A / L2：严格高于（低于）当前守护点才进守护序列；等于不抬、不加 1（2026-11-28 勘误）
                 if (cand > state['guard']) if u else (cand < state['guard']):
                     state['guard'] = cand
                     state['hl'] += 1
-                    ev.append(dict(kind='guard', i=i, dir=state['dir'], g=state['guard'], at=i - 2))
+                    ev.append(dict(kind='guard', i=i, dir=state['dir'], g=state['guard'], at=i - frac_k))
             dead = (L[i] < state['guard']) if u else (H[i] > state['guard'])
             span = 0 if advanced else previous_span if dead else previous_span + 1
             snaps[i] = dict(dir=state['dir'], n=state['n'], no_new_span=span,
