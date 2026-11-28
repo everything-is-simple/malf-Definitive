@@ -349,6 +349,15 @@ def main():
         v = sorted(vals)
         return v[int(p * (len(v) - 1))] if v else None
 
+    # 每日状态迁移 diff（与上一份 state_*.csv 逐只比对；失败不拖垮主流程）
+    diff_stat = None
+    try:
+        sys.path.insert(0, os.path.join(ROOT, 'lab'))
+        from daily_diff import write_diff
+        diff_stat = write_diff(path, OUT, verbose=False)
+    except Exception as e:
+        print('   diff 跳过：%s: %s' % (type(e).__name__, e))
+
     fresh = [r for r in recs if r['stale'] == 0]
     ages_b = [r['big_age'] for r in fresh if isinstance(r['big_age'], int)]
     ages_s = [r['small_age'] for r in fresh if isinstance(r['small_age'], int)]
@@ -368,6 +377,7 @@ def main():
         rel=dict(collections.Counter(r['rel'] for r in fresh if r['rel'])),
         stale_dates=dict(stale_dates.most_common(6)),
         pools=dict(small_dead=len(dead_small), big_dead=len(dead_big)),
+        diff=diff_stat,
         elapsed_s=round(time.time() - t0, 1),
         universe=len(syms), csv_rows=len(recs),
     )
@@ -389,6 +399,11 @@ def main():
         print('大波段年龄：中位 %d 根 / P90 %d / 最长 %d'
               % (summary['big']['age']['median'], summary['big']['age']['p90'], summary['big']['age']['max']))
     print('两层关系：%s' % dict(summary['rel']))
+    if diff_stat:
+        print('今日变化：%d 只（%s）；大波段换向 %s'
+              % (diff_stat['changed_symbols'],
+                 '，'.join('%s %d' % (k, v) for k, v in diff_stat['by_field'].items()),
+                 dict(diff_stat['big_dir_turns']) or '—'))
     print('-> %s' % path)
 
 
