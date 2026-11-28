@@ -516,7 +516,7 @@ MALF 宽度只数一件事：**当根 bar 上，活大波段里向上的只数�
 
 | # | 方向 | 要做什么 | 需要什么 | 建议 |
 |---|---|---|---|---|
-| 1 | 个股结构清单 | 每天对全市场输出两层状态表，按状态分堆 | 已有引擎，加一层导出 | **已做**（2026-11-27 首版，见 4.5）；下一步改成收盘后每日自动生成 |
+| 1 | 个股结构清单 | 每天对全市场输出两层状态表，按状态分堆 | 已有引擎，加一层导出 | **已做**（2026-11-27 首版，见 4.5）；**每日版已通**：`lab/daily_state.py` 增量同步 TDX → 全量跑（约 10 分钟）→ `daily/state_<日期>.csv`，带进度条与停牌回执 |
 | 2 | 行业指数序列 | 申万一级指数日线跑 MALF，补 3.1 的 C 方案 | 行业指数历史日线 | **已做 5 年版**（见 3.4：90 个同花顺一级，2021-11-29 起）；申万指数拿不到、同花顺指数只给 5 年，2005 起这条路走不通 |
 | 3 | 结构事件研究 | 出生、死亡、击穿、过渡区确认之后 N 根的结构走向 | 已有数据 | **已做**（见 5.4：5,887 只、1,837 万根、窗口 5–250 根）；读数已回填定义稿 §10 |
 | 4 | 分位池分层 | 按市值、板块、流动性把池子拆开，看分位是否可比（P7 曾议未做） | 已有数据 + 分类 | **可降级**：5.5 ③ 已测板块/年份，死亡率差 1–4pp，暂不必花时间 |
@@ -547,6 +547,9 @@ MALF 宽度只数一件事：**当根 bar 上，活大波段里向上的只数�
 | `data/processed/history/event_study/summary.json` | 本文 §5.4 全部窗口读数 |
 | `data/processed/history/event_study/key_table.csv` | 事件 × 窗口 的简表（脚本原样导出） |
 | `docs/media/event_windows.png` | 事件窗口图（多久死、多久重生） |
+| `data/raw/history/bars_delta.csv` | 底座之后的新增段（每日重建，只含新行） |
+| `data/processed/history/daily/state_<日期>.csv` | 每日两层状态表（5,9xx 行，UTF-8 BOM，含 `processed/stale/note`） |
+| `data/processed/history/daily/summary_<日期>.json` | 每日回执：处理数、错误数、状态分布、停牌明细、同步统计 |
 
 ```powershell
 cd I:\malf-Definitive
@@ -563,6 +566,8 @@ python lab\industry_breadth.py       # §3.4 行业宽度 + 末根截面
 python lab\industry_vs_stock_chart.py # §3.4 对照图
 python lab\event_study.py            # §5.4 事件研究（全长跑，约 8 分钟）
 python lab\event_chart.py            # §5.4 事件窗口图
+python lab\daily_state.py            # §8-1 每日两层状态表（增量同步 + 进度条，约 10 分钟）
+python lab\event_study2.py           # §5.5 条件分组（全长跑，约 10 分钟，产物不入库）
 python lab\breadth_chart.py          # 四面板图
 ```
 
