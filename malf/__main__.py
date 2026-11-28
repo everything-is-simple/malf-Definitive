@@ -182,9 +182,14 @@ rel_cnt = collections.Counter()
 phase_cnt = {'small': collections.Counter(), 'big': collections.Counter()}
 below_cnt = collections.Counter()
 n_all = sum(len(v) for v in rows.values())
+BAD_SNAP = []          # 快照缺字段的探测（历史数据里的退化情形，只为定位，不参与口径）
 for s in sorted(rows):
-    for sn, bn in zip(snaps_small[s], snaps_big[s]):
-        r = layer_relation(sn, bn)
+    for i, (sn, bn) in enumerate(zip(snaps_small[s], snaps_big[s])):
+        try:
+            r = layer_relation(sn, bn)
+        except KeyError as e:
+            BAD_SNAP.append((s, i, str(e), sn, bn))
+            r = dict(rel='none', small_below_big_high=None)
         rel_cnt[r['rel']] += 1
         if sn is not None:
             phase_cnt['small'][sn['phase']] += 1
@@ -194,6 +199,12 @@ for s in sorted(rows):
             below_cnt['没过大波段前高' if r['small_below_big_high'] else '已过大波段前高'] += 1
 print('== P30 两层关系（占全部 %d 根）：' % n_all + '，'.join(
     '%s %.1f%%' % (REL[k], 100.0 * rel_cnt[k] / n_all) for k in REL))
+if BAD_SNAP:
+    print('!! 快照缺字段 %d 处，前 6 例：' % len(BAD_SNAP))
+    for it in BAD_SNAP[:6]:
+        print('   sym=%s i=%d %s sn=%s bn=%s' % (it[0], it[1], it[2], it[3], it[4]))
+else:
+    print('== 快照自检：无缺字段')
 tot_same = sum(below_cnt.values())
 print('   同向里：' + '，'.join('%s %.1f%%' % (k, 100.0 * v / tot_same) for k, v in below_cnt.items()))
 for nm, L_ in (('小波段', 'small'), ('大波段', 'big')):

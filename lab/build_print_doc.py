@@ -25,12 +25,14 @@ TODAY = '2026-11-28'
 DOC_TITLE = 'MALF 终极权威定义（A股版）'
 
 EDGE = None
-for p in (r'C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe',
+for p in (r'C:\Program Files\Google\Chrome\Application\chrome.exe',
+          r'C:\Program Files (x86)\Google\Chrome\Application\chrome.exe',
+          r'C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe',
           r'C:\Program Files\Microsoft\Edge\Application\msedge.exe'):
     if os.path.exists(p):
         EDGE = p
         break
-assert EDGE, '找不到 Edge'
+assert EDGE, '找不到 Chrome / Edge'
 
 
 # ---------- 第 1 步：读 md，切成 token ----------
