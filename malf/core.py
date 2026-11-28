@@ -16,7 +16,8 @@ PHASE_ADV, PHASE_RAISED, PHASE_WAIT = 'advance', 'raised', 'wait'
 
 
 def phase(span, last_hl, last_new):
-    """同层三态（P30）：advance = 本根刷新极值；raised = 停顿中，且最近一次新高之后确认了新的 HL / LH；
+    """同层三态（P30）：advance = 本根刷新极值；raised = 停顿中，且最近确认的 HL / LH 那根
+    （分形所在那根，不是确认那根；2026-11-28 勘误写明）在最近一次新高之后；
     wait = 停顿中，没有。只是位置描述，不是信号（全市场实测是二阶信息，见定稿 4.6.8）。"""
     if span == 0:
         return PHASE_ADV
@@ -110,10 +111,13 @@ def small_run(bars):
                 ev.append(dict(kind='new', i=i, dir=state['dir'], n=state['n']))
             if (i - 2 > state['last_frac'] and all(L[i - 2] < L[t] for t in (i - 4, i - 3, i - 1, i))) if u else \
                (i - 2 > state['last_frac'] and all(H[i - 2] > H[t] for t in (i - 4, i - 3, i - 1, i))):
-                state['guard'] = max(state['guard'], L[i - 2]) if u else min(state['guard'], H[i - 2])
-                state['last_frac'] = i - 2
-                state['hl'] += 1
-                ev.append(dict(kind='guard', i=i, dir=state['dir'], g=state['guard'], at=i - 2))
+                cand = L[i - 2] if u else H[i - 2]
+                state['last_frac'] = i - 2      # 分形已确认（三态比的是这根，不是确认那根）
+                # 4.2.2A / L2：严格高于（低于）当前守护点才进守护序列；等于不抬、不加 1（2026-11-28 勘误）
+                if (cand > state['guard']) if u else (cand < state['guard']):
+                    state['guard'] = cand
+                    state['hl'] += 1
+                    ev.append(dict(kind='guard', i=i, dir=state['dir'], g=state['guard'], at=i - 2))
             dead = (L[i] < state['guard']) if u else (H[i] > state['guard'])
             span = 0 if advanced else previous_span if dead else previous_span + 1
             snaps[i] = dict(dir=state['dir'], n=state['n'], no_new_span=span,
@@ -160,6 +164,16 @@ def _refresh_count(P, b, e, up):
             ext = P[t]
             c += 1
     return c
+
+
+def big_final_span(w, snaps):
+    """大波段临终冻结的未推进时长（L6/L-T4 + 2026-11-28 裁决甲）：
+    击穿那根同时刷新了大波段极值（同根推进+击穿，P26）→ 冻 0，与小波段同口径（先记后死，P15 d）；
+    否则冻结值 = 击穿前一根收盘时的未推进时长（P24）。"""
+    if w['d'] in w['newbars']:
+        return 0
+    prev = snaps[w['d'] - 1] if w['d'] - 1 >= w['since'] else None
+    return prev['no_new_span'] if prev is not None else 0
 
 
 def big_run(H, L, SW):

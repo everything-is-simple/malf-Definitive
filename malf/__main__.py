@@ -9,6 +9,8 @@
 - 分位：严格小于、终止不晚于当前 bar（含当日）、池不足 30 条返回 None、
   停滞样本 = final_span 临终冻结值（P24/P25，malf/percentile.py）；
   同时保留全历史池（in-sample）分位作分布形态对照。
+- 守护序列（2026-11-28 勘误）：分形低点严格高于（低于）当前守护点才进 HL(m)/LH(m)，等于不抬、不加 1。
+- 临终冻结（2026-11-28 裁决甲）：同根推进+击穿 → final_span = 0，两层一致（malf/core.py big_final_span）。
 - 大波段倒算继承（P28，2026-11-27）：继承的读数 = 旧大波段死那根小波段已记的只数，不取它的最终只数；
   快照按时点，从可知日 since 起才写新大波段（malf/core.py big_snaps）；输出带 since / sd / by_kill。
 - 大波段死亡那根不报（用户 2026-11-27 裁决）：没有新波段当场接管的死亡那根快照为空。
@@ -31,7 +33,7 @@ sys.stdout.reconfigure(encoding='utf-8')
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 
-from malf.core import small_run, small_waves, big_run, big_snaps, _px, layer_relation
+from malf.core import small_run, small_waves, big_run, big_snaps, big_final_span, _px, layer_relation
 from malf.percentile import pct, ExpandingPool
 
 BARS = sys.argv[1] if len(sys.argv) > 1 else os.path.join(ROOT, 'data', 'raw', 'bars.csv')
@@ -117,9 +119,9 @@ def add_meta(waves_by_sym, snaps_by_sym, alive_by_sym=None):
             if w.get('d') is not None:
                 if 'final_span' not in w:
                     # 大波段：big_run 不带 final_span，从快照推同口径值
-                    # （L6/L-T4：击穿那根不再加一 → 冻结值 = 前一根快照的未推进时长）
-                    prev = snaps_by_sym[s][w['d'] - 1] if w['d'] - 1 >= w['since'] else None
-                    w['final_span'] = prev['no_new_span'] if prev is not None else 0
+                    # （L6/L-T4 + 2026-11-28 裁决甲：同根推进+击穿 → 冻 0，与小波段一致；
+                    #   否则击穿那根不再加一 → 冻结值 = 前一根快照的未推进时长）
+                    w['final_span'] = big_final_span(w, snaps_by_sym[s])
                 w['dd'] = rows[s][w['d']][0]
             else:
                 w['final_span'] = snaps_by_sym[s][last]['no_new_span']

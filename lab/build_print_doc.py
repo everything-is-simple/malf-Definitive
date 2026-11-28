@@ -21,7 +21,7 @@ OUT_HTML = os.path.join(ROOT, 'docs', 'MALF终极权威定义（A股版）-打�
 OUT_PDF = os.path.join(ROOT, 'docs', 'MALF终极权威定义（A股版）-打印版.pdf')
 FIGS = os.path.join(ROOT, 'docs', 'malf-definitive-figs')
 MMD = os.path.join(ROOT, '.workbuddy', 'tmp', 'mmd')
-TODAY = '2026-11-27'
+TODAY = '2026-11-28'
 DOC_TITLE = 'MALF 终极权威定义（A股版）'
 
 EDGE = None

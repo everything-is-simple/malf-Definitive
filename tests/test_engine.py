@@ -21,7 +21,7 @@ import sys
 import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from malf.core import _px, small_run, small_waves, big_run, big_snaps, layer_relation
+from malf.core import _px, small_run, small_waves, big_run, big_snaps, big_final_span, layer_relation
 
 GOLDEN = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'golden_engine.json')
 
@@ -214,6 +214,66 @@ class TestBigEightSteps(unittest.TestCase):
         self.assertEqual(mv[0]['g'], 940)
         # +1 加在大波段自己的读数上：过顶那根 cnt 已有推进
         self.assertEqual(mv[0]['cnt'], 3)
+
+
+class TestStrictHL(unittest.TestCase):
+    """2026-11-28 勘误（4.2.2A / L2）：分形低点等于守护点 → 不抬守护、hl_count 不加 1、不发 guard 事件；
+    严格高于才进守护序列。分形确认本身仍记 last_frac（三态用）。"""
+
+    def test_equal_fractal_low_does_not_raise(self):
+        # born i=2 UP guard=900；i=6 确认 i=4 是分形低点，最低价 9.0 恰等于守护点 → 不进序列
+        H = [12, 11, 13, 14, 13.5, 13.6, 13.7]
+        L = [9, 9.5, 9.2, 9.6, 9.0, 9.4, 9.5]
+        ev, snaps = small_run([('d%d' % i, 0, H[i], L[i], 0) for i in range(len(H))])
+        self.assertEqual([e for e in ev if e['kind'] == 'guard'], [])
+        self.assertEqual(snaps[6]['hl_count'], 1)
+        self.assertEqual(small_waves(ev)[0]['hl'], 1)
+        self.assertIsNotNone(snaps[6])                 # 等于不击穿（O3），波段还活着
+
+    def test_strictly_higher_fractal_low_raises(self):
+        # 同上，但 i=4 最低价 9.1 严格高于守护点 9.0 → 抬守护 + hl_count=2
+        H = [12, 11, 13, 14, 13.5, 13.6, 13.7]
+        L = [9, 9.5, 9.2, 9.6, 9.1, 9.4, 9.5]
+        ev, snaps = small_run([('d%d' % i, 0, H[i], L[i], 0) for i in range(len(H))])
+        g = [e for e in ev if e['kind'] == 'guard']
+        self.assertEqual([(e['i'], e['g'], e['at']) for e in g], [(6, 910, 4)])
+        self.assertEqual(snaps[6]['hl_count'], 2)
+
+
+class TestBigFreezeZero(unittest.TestCase):
+    """2026-11-28 裁决甲（L6/L-T4）：大波段同根推进+击穿 → final_span 冻 0（与小波段一致）；
+    普通死亡仍取前一根快照的未推进时长（P24）。"""
+
+    # TestBigEightSteps 的延续：i=9 过前顶换守护到 940；i=10、11 停 2 根；
+    # i=12 最高 13.5 刷新极值（推进）且最低 9.3 跌破 940（击穿）→ 同根双事件
+    H = [12, 11.5, 11.8, 13, 12.4, 12.2, 12.5, 12.7, 12.9, 13.2, 13.0, 13.1, 13.5]
+    L = [9.0, 9.3, 9.2, 9.6, 9.5, 9.4, 9.45, 9.5, 9.55, 9.6, 9.6, 9.55, 9.3]
+    SW = [dict(dir='UP', b=0, d=4, guard=900, n=2),
+          dict(dir='UP', b=6, d=None, guard=945, n=3)]
+
+    def test_advance_and_kill_freezes_zero(self):
+        H = [_px(x) for x in self.H]
+        L = [_px(x) for x in self.L]
+        bigs, alive = big_run(H, L, self.SW)
+        self.assertIsNone(alive)
+        self.assertEqual(len(bigs), 1)
+        w = bigs[0]
+        self.assertEqual(w['d'], 12)
+        self.assertIn(12, w['newbars'])                       # 同根推进+击穿（P26）
+        snaps = big_snaps(H, L, bigs, alive)
+        self.assertEqual(snaps[11]['no_new_span'], 2)          # 旧口径会冻 2
+        self.assertEqual(big_final_span(w, snaps), 0)          # 裁决甲：冻 0
+
+    def test_plain_death_still_takes_prev(self):
+        # 同一序列，最后一根不创新高（13.15 < 13.2）只击穿 → 仍取前一根 = 2
+        H = self.H[:-1] + [13.15]
+        Hq = [_px(x) for x in H]
+        Lq = [_px(x) for x in self.L]
+        bigs, alive = big_run(Hq, Lq, self.SW)
+        w = bigs[0]
+        self.assertEqual(w['d'], 12)
+        self.assertNotIn(12, w['newbars'])
+        self.assertEqual(big_final_span(w, big_snaps(Hq, Lq, bigs, alive)), 2)
 
 
 class TestGoldenSnapshot(unittest.TestCase):
