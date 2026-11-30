@@ -15,8 +15,8 @@ import subprocess
 import tempfile
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-SRC = os.path.join(ROOT, 'docs', 'MALF终极权威定义（A股版）.md')
-OUT = os.path.join(ROOT, 'docs', 'MALF终极权威定义（A股版）-阅读版.md')
+SRC = os.path.join(ROOT, 'docs', '05-权威', 'MALF终极权威定义（A股版）.md')
+OUT = os.path.join(ROOT, 'docs', '05-权威', 'MALF终极权威定义（A股版）-阅读版.md')
 FIGS = os.path.join(ROOT, 'docs', 'malf-definitive-figs')
 MMD = os.path.join(ROOT, '.workbuddy', 'tmp', 'mmd')
 PNG_DIR = os.path.join(ROOT, '.workbuddy', 'tmp', 'reading_png')

@@ -1,0 +1,11 @@
+# MALF project environment: Python 3.10 (see docs/00-流程/00-固定工作流与证据链规范.md)
+numpy>=1.26,<3
+pandas>=2.2,<3
+matplotlib>=3.8,<4
+scipy>=1.12,<2
+duckdb>=1.1,<2
+pyarrow>=18,<25
+openpyxl>=3.1,<4
+xlrd>=2.0,<3
+pytest>=8,<10
+ruff>=0.9,<1

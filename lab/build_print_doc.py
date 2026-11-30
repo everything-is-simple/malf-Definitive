@@ -1,9 +1,9 @@
 # -*- coding: utf-8 -*-
-"""打印版生成：docs/MALF终极权威定义（A股版）.md -> 同名 -打印版.html + -打印版.pdf。
+"""打印版生成：docs/05-权威/MALF终极权威定义（A股版）.md -> 同目录 -打印版.html + -打印版.pdf。
 
 不改 md 原文。产物：
-- docs/MALF终极权威定义（A股版）-打印版.html  （自包含：17 张编号图与 8 张 mermaid 图全部内联）
-- docs/MALF终极权威定义（A股版）-打印版.pdf   （Edge headless 打印，A4，页脚带日期与页码）
+- docs/05-权威/MALF终极权威定义（A股版）-打印版.html（自包含：编号图与 mermaid 图内联）
+- docs/05-权威/MALF终极权威定义（A股版）-打印版.pdf（Edge headless 打印，A4，页脚带日期与页码）
 
 结构：封面 -> 全文目录 -> 每个大章节独立起页（章首带本章小索引）。
 页码用 CSS @page margin boxes（Edge 131+ 支持 counter(page) / counter(pages)）。
@@ -16,9 +16,9 @@ import os, re, sys, subprocess, glob
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.stdout.reconfigure(encoding='utf-8')
-SRC = os.path.join(ROOT, 'docs', 'MALF终极权威定义（A股版）.md')
-OUT_HTML = os.path.join(ROOT, 'docs', 'MALF终极权威定义（A股版）-打印版.html')
-OUT_PDF = os.path.join(ROOT, 'docs', 'MALF终极权威定义（A股版）-打印版.pdf')
+SRC = os.path.join(ROOT, 'docs', '05-权威', 'MALF终极权威定义（A股版）.md')
+OUT_HTML = os.path.join(ROOT, 'docs', '05-权威', 'MALF终极权威定义（A股版）-打印版.html')
+OUT_PDF = os.path.join(ROOT, 'docs', '05-权威', 'MALF终极权威定义（A股版）-打印版.pdf')
 FIGS = os.path.join(ROOT, 'docs', 'malf-definitive-figs')
 MMD = os.path.join(ROOT, '.workbuddy', 'tmp', 'mmd')
 TODAY = '2026-11-28'

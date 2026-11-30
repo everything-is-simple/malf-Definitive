@@ -3,6 +3,9 @@
 
 # Python
 __pycache__/
+.venv/
+.pytest_cache/
+.ruff_cache/
 
 # 长期规矩：数据与截图只留本机，不进远端
 data/
