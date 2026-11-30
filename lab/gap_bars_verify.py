@@ -121,6 +121,28 @@ if mode == "diff":
     print("\n结构字段逐日一致:", "全部一致" if ok else "存在差异（失败）")
     sys.exit(0 if ok else 1)
 
+if mode == "godiff":
+    # Go 降配对拍：只比结构字段（small/big/rel），不比 pct（Go 侧未建全市场分位池）
+    pb = os.path.join(OUT, "before.json")
+    pg = os.path.join(OUT, "go_after.json")
+    b = json.load(open(pb, encoding="utf-8"))
+    g = {r["symbol"]: r for r in json.load(open(pg, encoding="utf-8"))}
+    ok = True
+    print("%-10s %6s %6s %6s %6s %6s" % ("symbol", "bars", "small", "big", "rel", "all"))
+    for s in TARGETS:
+        rb, rg = b[s], g[s]
+        if rb["bars"] != rg["bars"]:
+            ok = False
+            print("%-10s %6d 长度不一致 Go=%d" % (s, rb["bars"], rg["bars"]))
+            continue
+        cs = rb["small"] == rg["small"]
+        cb = rb["big"] == rg["big"]
+        cr = rb["rel"] == rg["rel"]
+        ok = ok and cs and cb and cr
+        print("%-10s %6d %6s %6s %6s %6s" % (s, rb["bars"], cs, cb, cr, cs and cb and cr))
+    print("\nGo/Python 结构字段逐日一致:", "全部一致" if ok else "存在差异（失败）")
+    sys.exit(0 if ok else 1)
+
 CAL_DATES = load_cal()
 rows = load_bars()
 out = {s: run(s, rows[s], mode == "after") for s in TARGETS}
