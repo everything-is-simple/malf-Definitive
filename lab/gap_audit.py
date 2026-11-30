@@ -1,0 +1,102 @@
+# -*- coding: utf-8 -*-
+"""AQ-11 / G-03 停牌缺口影响面审计（第 1 段：只读，不跑引擎）
+
+口径：
+- 交易日历 = 通达信 sh000001 上证指数日线（1990-12-19 ~ 2026-11-27，逐日真实交易日）
+- 内部缺口 = 该股首根与末根之间、日历上有而该股无 bar 的交易日
+- 尾部缺口 = 该股末根之后到日历末日（含退市/仍在停牌，单列不计入内部段）
+- 分母 = 每只股票在其 [首根, 末根] 内的日历交易日数
+"""
+import struct, json, os, collections
+import numpy as np
+import pandas as pd
+
+ROOT = r"I:\malf-Definitive"
+CAL_DAY = r"D:\new_tdx64\vipdoc\sh\lday\sh000001.day"
+BARS = os.path.join(ROOT, r"data\raw\history\bars_all_history.csv")
+RUN = "gap_20261130"
+OUT = os.path.join(ROOT, r"data\processed", RUN)
+os.makedirs(OUT, exist_ok=True)
+
+# ---------- 交易日历 ----------
+with open(CAL_DAY, "rb") as f:
+    raw = f.read()
+n = len(raw) // 32
+dates = [struct.unpack("<I", raw[i * 32:i * 32 + 4])[0] for i in range(n)]
+cal = np.array(sorted(set(dates)), dtype=np.int64)
+print("calendar", len(cal), cal[0], cal[-1])
+
+# ---------- 行情 ----------
+df = pd.read_csv(BARS, usecols=["symbol", "date"], dtype={"symbol": "category", "date": "str"})
+df["d"] = df["date"].str.replace("-", "", regex=False).astype("int32")
+df.drop(columns=["date"], inplace=True)
+print("bars", len(df), "symbols", df["symbol"].nunique())
+
+BUCKETS = [(1, 1, "1日"), (2, 5, "2-5日"), (6, 20, "6-20日"), (21, 60, "21-60日"), (61, 10**9, ">60日")]
+def bucket(k):
+    for lo, hi, name in BUCKETS:
+        if lo <= k <= hi:
+            return name
+    return "?"
+
+segs = []          # 内部缺口段
+stat = {"symbols": 0, "with_gap": 0, "seg_total": 0, "seg_bucket": collections.Counter(),
+        "expected_days": 0, "missing_days": 0, "decade": collections.Counter(),
+        "tail_symbols": 0, "tail_days": 0, "tail_note": collections.Counter()}
+CAL_LAST = int(cal[-1])
+
+for sym, g in df.groupby("symbol", observed=True):
+    arr = g["d"].to_numpy()
+    arr.sort()
+    first, last = int(arr[0]), int(arr[-1])
+    window = cal[(cal >= first) & (cal <= last)]
+    stat["symbols"] += 1
+    stat["expected_days"] += len(window)
+    missing = np.setdiff1d(window, arr, assume_unique=False)
+    if len(missing):
+        stat["with_gap"] += 1
+        stat["missing_days"] += len(missing)
+    # 连续缺失 → 段（按日历位置判断连续，不能按日期数值差）
+    if len(missing):
+        pos = np.searchsorted(cal, missing)
+        brk = np.where(np.diff(pos) > 1)[0]
+        starts = np.concatenate(([0], brk + 1))
+        ends = np.concatenate((brk, [len(missing) - 1]))
+        for s, e in zip(starts, ends):
+            k = int(e - s + 1)
+            segs.append((str(sym), int(missing[s]), int(missing[e]), k))
+            stat["seg_total"] += 1
+            stat["seg_bucket"][bucket(k)] += 1
+            stat["decade"]["%ds" % (int(str(int(missing[s]))[:4]) // 10 * 10)] += 1
+    if last < CAL_LAST:
+        stat["tail_symbols"] += 1
+        stat["tail_days"] += int((cal > last).sum())
+        stat["tail_note"]["last_lt_cal"] += 1
+
+# ---------- 汇总 ----------
+exp_days = stat["expected_days"]
+summary = {
+    "run": RUN, "as_of_calendar": {"first": int(cal[0]), "last": CAL_LAST, "days": int(len(cal))},
+    "universe": {"symbols": stat["symbols"], "with_internal_gap": stat["with_gap"],
+                 "pct_with_gap": round(100.0 * stat["with_gap"] / stat["symbols"], 2)},
+    "internal_gap": {
+        "segments": stat["seg_total"],
+        "missing_days": stat["missing_days"],
+        "expected_days": exp_days,
+        "missing_pct": round(100.0 * stat["missing_days"] / exp_days, 3),
+        "seg_by_len": dict(stat["seg_bucket"]),
+        "seg_by_decade": dict(stat["decade"]),
+    },
+    "tail_gap": {"symbols_last_before_cal_last": stat["tail_symbols"],
+                 "days_after_last_bar": stat["tail_days"],
+                 "note": "含已退市与仍在停牌，未拆分"},
+}
+with open(os.path.join(OUT, "gap_summary.json"), "w", encoding="utf-8") as f:
+    json.dump(summary, f, ensure_ascii=False, indent=2)
+
+segdf = pd.DataFrame(segs, columns=["symbol", "gap_start", "gap_end", "gap_len"])
+segdf.to_csv(os.path.join(OUT, "gap_segments.csv"), index=False, encoding="utf-8-sig")
+segdf.nlargest(30, "gap_len").to_csv(os.path.join(OUT, "gap_top30.csv"), index=False, encoding="utf-8-sig")
+
+print(json.dumps(summary, ensure_ascii=False, indent=2))
+print("segments file rows:", len(segdf))

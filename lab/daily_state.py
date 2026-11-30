@@ -35,7 +35,8 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 sys.path.insert(0, os.path.join(ROOT, 'lab'))
 
-from malf.core import small_run, small_waves, big_run, big_snaps, big_final_span, _px, layer_relation
+from malf.core import (small_run, small_waves, big_run, big_snaps, big_final_span, _px,
+                       layer_relation, cum_gap, attach_gap_bars)
 from malf.percentile import ExpandingPool, pct
 
 BASE = os.path.join(ROOT, 'data', 'raw', 'history', 'bars_all_history.csv')
@@ -266,6 +267,12 @@ def main():
         sync_stat = sync()
     rows, syms = load_bars(a.limit)
 
+    # AQ-11 C1：交易日历唯一来源（上证指数日线），供 gap_bars 审计字段
+    cal_rows = read_day('sh', '000001') or []
+    CAL_IDX = {r[0]: k for k, r in enumerate(cal_rows)}
+    if not CAL_IDX:
+        print('  警告：日历缺失，gap_bars 将写空')
+
     state, dead_small, dead_big, errors = {}, [], [], []
     for n, s in enumerate(syms, 1):
         bars = rows[s]
@@ -283,6 +290,10 @@ def main():
                     dead_small.append(w)
             bigs, alive = big_run(H, L, SW)
             snaps_b = big_snaps(H, L, bigs, alive)
+            if CAL_IDX:
+                cg = cum_gap([b[0] for b in bars], CAL_IDX)
+                attach_gap_bars(snaps_s, cg)
+                attach_gap_bars(snaps_b, cg)
             for w in bigs:
                 w['sym'], w['dd'] = s, bars[w['d']][0]
                 w['final_span'] = big_final_span(w, snaps_b)
@@ -314,20 +325,22 @@ def main():
         rec = dict(sym=s, name=c[0], ind1=c[1], ind2=c[2], date=st['date'], bars=st['bars'])
         if sn is None:
             rec.update(small_phase='', small_dir='', small_n='', small_nsw='', small_age='',
-                       small_pct_n='', small_pct_span='')
+                       small_pct_n='', small_pct_span='', small_gap_bars='')
         else:
             rec.update(small_phase=sn['phase'], small_dir=sn['dir'], small_n=sn['n'],
                        small_nsw=sn['no_new_span'], small_age=sn.get('wave_age'),
                        small_pct_n=pct(pool_s[sn['dir']][0], sn['n']),
-                       small_pct_span=pct(pool_s[sn['dir']][1], sn['no_new_span']))
+                       small_pct_span=pct(pool_s[sn['dir']][1], sn['no_new_span']),
+                       small_gap_bars=sn.get('gap_bars'))
         if bn is None:
             rec.update(big_phase='', big_dir='', big_cnt='', big_nsw='', big_age='',
-                       big_pct_cnt='', big_pct_span='')
+                       big_pct_cnt='', big_pct_span='', big_gap_bars='')
         else:
             rec.update(big_phase=bn['phase'], big_dir=bn['dir'], big_cnt=bn['n'],
                        big_nsw=bn['no_new_span'], big_age=bn.get('wave_age'),
                        big_pct_cnt=pct(pool_b[bn['dir']][0], bn['n']),
-                       big_pct_span=pct(pool_b[bn['dir']][1], bn['no_new_span']))
+                       big_pct_span=pct(pool_b[bn['dir']][1], bn['no_new_span']),
+                       big_gap_bars=bn.get('gap_bars'))
         rec.update(rel='' if rel is None else rel['rel'],
                    stale=0 if st['date'] == last_date else 1,
                    small_below_big_high='' if rel is None or rel['small_below_big_high'] is None
@@ -369,6 +382,8 @@ def main():
         big=dict(alive=len(ages_b),
                  dir=dict(collections.Counter(r['big_dir'] for r in fresh if r['big_dir'])),
                  phase=dict(collections.Counter(r['big_phase'] for r in fresh if r['big_phase'])),
+                 gap_bars_gt0=sum(1 for r in fresh
+                                  if isinstance(r.get('big_gap_bars'), int) and r['big_gap_bars'] > 0),
                  age=dict(p25=q(ages_b, .25), median=q(ages_b, .5), p75=q(ages_b, .75),
                           p90=q(ages_b, .9), max=max(ages_b) if ages_b else None)),
         small=dict(alive=len(ages_s),

@@ -288,3 +288,54 @@ def big_snaps(H, L, bigs, alive=None):
                 snaps[i] = dict(dir=w['dir'], n=cnt, no_new_span=span, wave_age=i - w['b'], hl_count=1 + mi,
                                 phase=phase(span, last_hl, last_new))
     return snaps
+
+
+# ---------- AQ-11 v1 审计字段（只标注，不参与任何判定） ----------
+
+def cum_gap(dates, calendar, strict=False):
+    """逐根累计停牌交易日数（gap_bars 的输入）。
+
+    dates: 该标的逐根日期（'YYYY-MM-DD' 或 int YYYYMMDD），严格递增；
+    calendar: 交易日历（int YYYYMMDD，严格递增，AQ-11 C1 唯一来源）。
+    返回 list[int] 长度同 dates：cum_gap[i] = 首根到第 i 根之间累计缺失的日历交易日数。
+    日期不在日历内：覆盖外（早于首日/晚于末日）与本日历有洞（早期交易日不全）都
+    **断开连续段、按 0 计**，不静默猜测；strict=True 时改为抛 ValueError（数据校验用）。
+    calendar 也接受 {YYYYMMDD: pos} 映射（批量调用时预建，避免每只重建）。
+    """
+    idx = calendar if isinstance(calendar, dict) else {d: k for k, d in enumerate(calendar)}
+    cal_first = min(idx) if idx else 0
+    cal_last = max(idx) if idx else 0
+
+    def _i(x):
+        return int(str(x).replace('-', ''))
+
+    out = [0] * len(dates)
+    acc = 0
+    prev = None
+    for i, s in enumerate(dates):
+        d = _i(s)
+        k = idx.get(d)
+        if k is None:
+            if strict:
+                raise ValueError('date %s 不在交易日历内' % d)
+            out[i] = acc
+            prev = None
+            continue
+        if prev is not None and k - prev - 1 > 0:
+            acc += k - prev - 1
+        out[i] = acc
+        prev = k
+    return out
+
+
+def attach_gap_bars(snaps, cg):
+    """给逐 bar 快照补 `gap_bars`（AQ-11 v1 审计字段）：只增字段，不改判定字段。
+
+    gap_bars = cg[i] - cg[i - wave_age]；snaps[i] 为 None 时跳过。
+    原地修改并返回同一 list；未提供日历时调用方不应调用本函数，读数为 0 语义。
+    """
+    for i, s in enumerate(snaps):
+        if s is None:
+            continue
+        s['gap_bars'] = cg[i] - cg[i - s['wave_age']]
+    return snaps
