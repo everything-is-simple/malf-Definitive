@@ -49,23 +49,20 @@ def _px(x):
     return int((Decimal(str(x)) * 100).quantize(Decimal('1'), rounding=ROUND_HALF_UP))
 
 
-def small_run(bars, park_min=1, frac_k=2):
-    """bars: (date, open, high, low, close)。high/low 先经 _px 量化（P25）再比较。
-
-    park_min / frac_k 只给**观察实验**用（lab/param_sensitivity.py）；
-    默认 park_min=1、frac_k=2 即现行规则（P20 盘整"至少一根"、P1 分形 k=2），
-    改默认值等于改规则，必须走裁决，不能在这里动。
-    """
+def _small_run(bars, park_min=1, frac_k=2, collect_trace=False):
+    """Run the signed small-wave rules, optionally retaining Service trace data."""
     n = len(bars)
     H = [_px(b[2]) for b in bars]
     L = [_px(b[3]) for b in bars]
     ev = []
     snaps = [None] * n
-    state = None                    # dict(dir, n, guard, ext, birth, last_frac, hl)
+    state = None                    # dir, n, guard, ext, birth, last_frac, hl
     d = 0                           # 上次死亡那根（过渡起点）
     up = {'low': 0, 'consol': None, 'voids': 0, 'zone': None}
     dn = {'high': 0, 'consol': None, 'voids': 0, 'zone': None}
     last_dir = last_ext = None
+    last_dead = None
+    trace = [None] * n if collect_trace else None
 
     def reset(i):
         up.update(low=i, consol=None, voids=0, zone=None)
@@ -94,36 +91,40 @@ def small_run(bars, park_min=1, frac_k=2):
             up_break = up['consol'] is not None and H[i] > up['consol']
             dn_break = dn['consol'] is not None and L[i] < dn['consol']
             if up_break:            # 同一根两边都破：上破优先（实跑 0 次）
-                state = dict(dir='UP', n=1, guard=L[up['low']], ext=H[i], birth=i, last_frac=i, last_new=i, hl=1)
+                state = dict(dir='UP', n=1, guard=L[up['low']], guard_i=up['low'],
+                             ext=H[i], ext_i=i, birth=i, last_frac=i, last_new=i, hl=1)
                 ev.append(dict(kind='born', i=i, dir='UP', guard=state['guard'], zone=list(up['zone']),
                                level=up['consol'], voids=up['voids'], trans=i - d,
                                below_prev=(last_dir == 'UP' and H[i] <= last_ext),
                                same=(last_dir == 'UP')))
             elif dn_break:
-                state = dict(dir='DN', n=1, guard=H[dn['high']], ext=L[i], birth=i, last_frac=i, last_new=i, hl=1)
+                state = dict(dir='DN', n=1, guard=H[dn['high']], guard_i=dn['high'],
+                             ext=L[i], ext_i=i, birth=i, last_frac=i, last_new=i, hl=1)
                 ev.append(dict(kind='born', i=i, dir='DN', guard=state['guard'], zone=list(dn['zone']),
                                level=dn['consol'], voids=dn['voids'], trans=i - d,
                                below_prev=(last_dir == 'DN' and L[i] >= last_ext),
                                same=(last_dir == 'DN')))
             if state is not None:
-                snaps[i] = dict(dir=state['dir'], n=1, no_new_span=0, wave_age=0, hl_count=1, phase=PHASE_ADV)
+                snaps[i] = dict(dir=state['dir'], n=1, no_new_span=0, wave_age=0,
+                                hl_count=1, phase=PHASE_ADV)
         else:
             u = state['dir'] == 'UP'
             previous_span = snaps[i - 1]['no_new_span']
             advanced = (H[i] > state['ext']) if u else (L[i] < state['ext'])
-            if advanced:            # O2 第 3 步：记新值
+            if advanced:
                 state['n'] += 1
                 state['ext'] = H[i] if u else L[i]
+                state['ext_i'] = i
                 state['last_new'] = i
                 ev.append(dict(kind='new', i=i, dir=state['dir'], n=state['n']))
             if i - frac_k >= frac_k and i - frac_k > state['last_frac'] and \
                     (all(L[i - frac_k] < L[t] for t in range(i - 2 * frac_k, i + 1) if t != i - frac_k) if u else
                      all(H[i - frac_k] > H[t] for t in range(i - 2 * frac_k, i + 1) if t != i - frac_k)):
                 cand = L[i - frac_k] if u else H[i - frac_k]
-                state['last_frac'] = i - frac_k      # 分形已确认（三态比的是这根，不是确认那根）
-                # 4.2.2A / L2：严格高于（低于）当前守护点才进守护序列；等于不抬、不加 1（2026-11-28 勘误）
+                state['last_frac'] = i - frac_k
                 if (cand > state['guard']) if u else (cand < state['guard']):
                     state['guard'] = cand
+                    state['guard_i'] = i - frac_k
                     state['hl'] += 1
                     ev.append(dict(kind='guard', i=i, dir=state['dir'], g=state['guard'], at=i - frac_k))
             dead = (L[i] < state['guard']) if u else (H[i] > state['guard'])
@@ -132,15 +133,54 @@ def small_run(bars, park_min=1, frac_k=2):
                             wave_age=i - state['birth'] - int(dead), hl_count=state['hl'],
                             phase=phase(span, state['last_frac'], state['last_new']))
             if dead:
-                ev.append(dict(kind='dead', i=i, dir=state['dir'], n=state['n'], guard=state['guard'],
-                               final_span=span, wave_age=snaps[i]['wave_age'],
-                               ambig=bool(advanced)))   # P26：同根推进+击穿 = ambiguous_intraday_event
-                snaps[i] = None         # 死亡那根起归过渡区
+                dead_event = dict(kind='dead', i=i, dir=state['dir'], n=state['n'], guard=state['guard'],
+                                  final_span=span, wave_age=snaps[i]['wave_age'], ambig=bool(advanced))
+                ev.append(dead_event)
+                snaps[i] = None
                 last_dir, last_ext = state['dir'], state['ext']
+                if collect_trace:
+                    last_dead = dict(dead_event, guard_i=state['guard_i'],
+                                     progress_extreme_i=state['ext_i'],
+                                     progress_extreme_price=state['ext'],
+                                     transition_boundary_high=max(state['ext'], state['guard']),
+                                     transition_boundary_low=min(state['ext'], state['guard']))
                 state = None
                 d = i
                 reset(i)
+        if collect_trace:
+            candidates = []
+            if state is None:
+                if up['consol'] is not None:
+                    candidates.append(dict(direction='UP', pivot_i=up['low'],
+                                           pivot_price=L[up['low']], gate_price=up['consol'],
+                                           void_count=up['voids']))
+                if dn['consol'] is not None:
+                    candidates.append(dict(direction='DN', pivot_i=dn['high'],
+                                           pivot_price=H[dn['high']], gate_price=dn['consol'],
+                                           void_count=dn['voids']))
+            system_state = ('up_alive' if state['dir'] == 'UP' else 'down_alive') if state is not None \
+                else ('transition' if last_dead is not None else 'uninitialized')
+            trace[i] = dict(
+                system_state=system_state,
+                direction=state['dir'] if state is not None else (last_dead.get('dir') if last_dead else None),
+                active=(None if state is None else dict(dir=state['dir'], birth=state['birth'],
+                                                        guard_i=state['guard_i'], guard=state['guard'],
+                                                        ext_i=state['ext_i'], ext=state['ext'])),
+                transition=last_dead if state is None else None,
+                candidates=candidates)
+    if collect_trace:
+        return ev, snaps, trace
     return ev, snaps
+
+
+def small_run(bars, park_min=1, frac_k=2):
+    """现行兼容入口：只返回事件和旧版快照。"""
+    return _small_run(bars, park_min, frac_k)
+
+
+def small_run_trace(bars, park_min=1, frac_k=2):
+    """返回事件、旧版快照和 O7 Service 所需的逐 bar Core trace。"""
+    return _small_run(bars, park_min, frac_k, collect_trace=True)
 
 
 def small_waves(ev):

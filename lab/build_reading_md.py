@@ -20,7 +20,7 @@ OUT = os.path.join(ROOT, 'docs', '05-权威', 'MALF终极权威定义（A股版�
 FIGS = os.path.join(ROOT, 'docs', 'malf-definitive-figs')
 MMD = os.path.join(ROOT, '.workbuddy', 'tmp', 'mmd')
 PNG_DIR = os.path.join(ROOT, '.workbuddy', 'tmp', 'reading_png')
-CHROME = r'C:\Program Files\Google\Chrome\Application\chrome.exe'
+CHROME = os.environ.get('MALF_BROWSER', r'C:\Program Files\Google\Chrome\Application\chrome.exe')
 SCALE = 2
 
 
