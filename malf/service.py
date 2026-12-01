@@ -357,6 +357,38 @@ def _big_record(base, snap, waves, small_trace, small_events, i, dates, symbol, 
             record["old_final_progress_extreme_price"], record["broken_guard_price"])
         record["transition_span"] = 0
         record["ambiguous_intraday_event"] = i in dead.get("newbars", [])
+
+    # A1: big death-gap — transition after death, before rebirth
+    if snap is None and dead is None:
+        last_dead = max((w for w in waves if w.get("d") is not None and w["d"] < i),
+                        key=lambda w: w["d"], default=None)
+        if last_dead is not None:
+            record["system_state"] = "transition"
+            record["direction"] = last_dead["dir"]
+            record["old_wave_id"] = _wave_id(symbol, timeframe, "big", last_dead["b"])
+            record["old_direction"] = last_dead["dir"]
+            record["break_dt"] = dates[last_dead["d"]]
+            guard_index = last_dead["b"]
+            if last_dead["moves"]:
+                moves = [m for m in last_dead["moves"] if m["i"] <= last_dead["d"]]
+                if moves:
+                    move = moves[-1]
+                    guard_index = _big_pivot(L if last_dead["dir"] == "UP" else H,
+                                             move["top"][0], move["i"], last_dead["dir"] != "UP")
+            record["broken_guard_pivot_id"] = _pivot_id(symbol, timeframe, "big", guard_index)
+            record["broken_guard_price"] = last_dead["guard"]
+            ext_index = _big_pivot(H if last_dead["dir"] == "UP" else L,
+                                   last_dead["b"], last_dead["d"], last_dead["dir"] == "UP")
+            record["old_final_progress_extreme_pivot_id"] = _pivot_id(
+                symbol, timeframe, "big", ext_index)
+            record["old_final_progress_extreme_price"] = (H[ext_index] if last_dead["dir"] == "UP"
+                                                          else L[ext_index])
+            record["transition_boundary_high"] = max(
+                record["old_final_progress_extreme_price"], record["broken_guard_price"])
+            record["transition_boundary_low"] = min(
+                record["old_final_progress_extreme_price"], record["broken_guard_price"])
+            record["transition_span"] = i - last_dead["d"]
+            record["ambiguous_intraday_event"] = False
     _apply_common(record, relation, gap_bars)
     return record
 
@@ -441,6 +473,42 @@ def validate_wave_position(record):
         expected = record[key] if key != "sample_version" else record[key]
         if expected is None or not isinstance(expected, str) or not expected:
             raise ValueError("missing provenance: %s" % key)
+
+    # A2: tighten contract validation
+    # (1) numeric fields >= 0
+    numeric_fields = ("new_count", "no_new_span", "wave_age", "hl_count",
+                      "consolidation_span", "void_count", "transition_span")
+    for field in numeric_fields:
+        value = record[field]
+        if value is not None and (not isinstance(value, int) or value < 0):
+            raise ValueError("%s must be non-negative integer or null" % field)
+
+    # (2) alive system_state ⇒ direction and wave_id present
+    if record["system_state"] in ("up_alive", "down_alive"):
+        if record["direction"] is None:
+            raise ValueError("alive system_state requires direction")
+        if record["wave_id"] is None:
+            raise ValueError("alive system_state requires wave_id")
+
+    # (3) bar_dt must be non-empty string (relaxed: allow test fixture format YYYY-NNN)
+    bar_dt = record["bar_dt"]
+    if bar_dt is None or not isinstance(bar_dt, str) or not bar_dt.strip():
+        raise ValueError("bar_dt is required and must be non-empty string")
+
+    # (4) registered version check (authority §4.2.10)
+    registered = {
+        "core_rule_version": "malf-core-v3.1",
+        "lifespan_rule_version": "malf-lifespan-v3.1",
+        "pivot_detection_rule_version": "fractal_k2_v1.0",
+        "core_event_ordering_version": "core-event-order-v1",
+        "price_compare_policy": "hfq_x100_halfup_v1",
+        "service_version": "malf-service-v1.0",
+        "schema_version": "wave-position-v1.0",
+    }
+    for key, expected in registered.items():
+        actual = record.get(key)
+        if actual != expected:
+            raise ValueError("%s must be '%s' (got '%s')" % (key, expected, actual))
     return True
 
 

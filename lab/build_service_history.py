@@ -44,9 +44,15 @@ def iter_symbol_records(input_path, source_run_id, run_id, stats):
             current_symbol = symbol
             previous_symbol = symbol
             date = row["date"]
+            # B4: streaming min/max for first/last_bar_dt (robust to unsorted input)
             if stats["first_bar_dt"] is None:
                 stats["first_bar_dt"] = date
-            stats["last_bar_dt"] = date
+            else:
+                stats["first_bar_dt"] = min(stats["first_bar_dt"], date)
+            if stats["last_bar_dt"] is None:
+                stats["last_bar_dt"] = date
+            else:
+                stats["last_bar_dt"] = max(stats["last_bar_dt"], date)
             bars.append((date, float(row["open"]), float(row["high"]),
                          float(row["low"]), float(row["close"])))
     if current_symbol is not None:
