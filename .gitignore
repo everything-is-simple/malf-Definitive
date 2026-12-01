@@ -16,6 +16,11 @@ _shot_*.png
 # 2026-11-27 用户裁决：docs/archive 全部登记忽略
 docs/archive/
 
+# Go 对拍临时件（2026-12-01）：从 arc-pinbar 复制的引擎源码与编译产物不入库
+lab/godiff/malf/
+lab/godiff/godiff.exe
+lab/godiff/godiff
+
 # 短视频制作（2026-11-27）：ffmpeg 二进制与中间帧只留本机
 lab/video/ffmpeg_dist/
 lab/video/frames/
