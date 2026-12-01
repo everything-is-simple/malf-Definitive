@@ -19,9 +19,11 @@ from malf.core import (
     big_snaps,
     cum_gap,
     layer_relation,
+    small_run,
     small_run_trace,
     small_waves,
 )
+from malf.percentile import pct
 
 CORE_RULE_VERSION = "malf-core-v3.1"
 LIFESPAN_RULE_VERSION = "malf-lifespan-v3.1"
@@ -29,8 +31,8 @@ PIVOT_DETECTION_RULE_VERSION = "fractal_k2_v1.0"
 CORE_EVENT_ORDERING_VERSION = "core-event-order-v1"
 PRICE_COMPARE_POLICY = "hfq_x100_halfup_v1"
 DEFAULT_SAMPLE_VERSION = "input-defined-v1"
-SERVICE_VERSION = "malf-service-v1.0"
-SCHEMA_VERSION = "wave-position-v1.0"
+SERVICE_VERSION = "malf-service-v1.1"
+SCHEMA_VERSION = "wave-position-v1.1"
 
 # bar_dt 合法格式：真实数据为 ISO 日期；合成测试夹具另用两种确定性标签
 #（YYYY-NNN 随机游走、golden fixture 的 dNN）。显式枚举，垃圾字符串一律拒。
@@ -54,7 +56,13 @@ WAVE_POSITION_KEYS = (
     "broken_guard_pivot_id", "broken_guard_price",
     "old_final_progress_extreme_pivot_id", "old_final_progress_extreme_price",
     "transition_boundary_high", "transition_boundary_low",
-    "active_candidate_guard_pivot_id", "active_candidate_direction",
+    "active_guard_pivot_id", "active_guard_price",
+    "progress_extreme_pivot_id", "progress_extreme_price",
+    "candidate_count",
+    "up_candidate_guard_pivot_id", "up_candidate_pivot_price",
+    "up_candidate_gate_price", "up_candidate_void_count",
+    "down_candidate_guard_pivot_id", "down_candidate_pivot_price",
+    "down_candidate_gate_price", "down_candidate_void_count",
     "birth_bar_id", "confirmed_wave_id",
     "new_count", "no_new_span", "wave_age", "transition_span",
     "update_rank", "stagnation_rank",
@@ -78,6 +86,13 @@ RELATIONS = frozenset({"same", "counter", "small_gap", "none", "small_only"})
 BIRTH_TYPES = frozenset({
     "initial", "same_direction_after_break", "opposite_direction_after_break",
 })
+# v1.1：候选平铺字段（方向由前缀表达；大层候选 = 小层候选原样，pivot_id 用 small 层标识）
+CANDIDATE_PREFIXES = ("up", "down")
+CANDIDATE_FIELDS = ("guard_pivot_id", "pivot_price", "gate_price", "void_count")
+PRICE_FIELDS = ("active_guard_price", "progress_extreme_price",
+                "up_candidate_pivot_price", "up_candidate_gate_price",
+                "down_candidate_pivot_price", "down_candidate_gate_price")
+RANK_FIELDS = ("update_rank", "stagnation_rank")
 
 
 def _require_run_id(value, name):
@@ -145,6 +160,7 @@ def _empty_record(symbol, timeframe, layer, date, source_run_id, run_id, sample_
         gap_bars=None,
         update_rank=None,
         stagnation_rank=None,
+        candidate_count=0,
         sample_version=sample_version,
         source_run_id=source_run_id,
         run_id=run_id,
@@ -180,11 +196,17 @@ def _small_wave_context(events, symbol, timeframe):
     return births, deaths
 
 
-def _select_candidate(candidates, direction=None):
-    matching = [c for c in candidates if direction is None or c["direction"] == direction]
-    if not matching:
-        matching = candidates
-    return max(matching, key=lambda c: c["pivot_i"]) if matching else None
+def _apply_candidates(record, candidates, symbol, timeframe):
+    """v1.1（B3 裁决 B）：过渡区双候选各发各的，不再选一个。候选只在 Core 无活波段时存在；
+    未初始化阶段若已有盘整候选，同样发布。"""
+    record["candidate_count"] = len(candidates)
+    for candidate in candidates:
+        prefix = "up" if candidate["direction"] == "UP" else "down"
+        record[prefix + "_candidate_guard_pivot_id"] = _pivot_id(
+            symbol, timeframe, "small", candidate["pivot_i"])
+        record[prefix + "_candidate_pivot_price"] = candidate["pivot_price"]
+        record[prefix + "_candidate_gate_price"] = candidate["gate_price"]
+        record[prefix + "_candidate_void_count"] = candidate["void_count"]
 
 
 def _small_record(base, trace, snap, births, deaths, i, dates, symbol, timeframe,
@@ -204,9 +226,13 @@ def _small_record(base, trace, snap, births, deaths, i, dates, symbol, timeframe
         record["wave_age"] = snap["wave_age"]
         record["hl_count"] = snap["hl_count"]
         record["phase"] = snap["phase"]
-        record["active_candidate_guard_pivot_id"] = _pivot_id(
+        # v1.1（B1 正名）：活波段的守护点 / 进度极值用自己的字段，不再寄存在"候选"字段里
+        record["active_guard_pivot_id"] = _pivot_id(
             symbol, timeframe, "small", active["guard_i"])
-        record["active_candidate_direction"] = active["dir"]
+        record["active_guard_price"] = active["guard"]
+        record["progress_extreme_pivot_id"] = _pivot_id(
+            symbol, timeframe, "small", active["ext_i"])
+        record["progress_extreme_price"] = active["ext"]
         record["broken_guard_pivot_id"] = None
         record["broken_guard_price"] = None
         record["old_final_progress_extreme_pivot_id"] = None
@@ -228,8 +254,6 @@ def _small_record(base, trace, snap, births, deaths, i, dates, symbol, timeframe
             record["old_wave_id"] = prior[1] if prior is not None else None
             record["old_direction"] = prior[0]["dir"] if prior is not None else None
             record["break_dt"] = dates[prior[0]["i"]] if prior is not None else None
-            record["active_candidate_guard_pivot_id"] = _pivot_id(
-                symbol, timeframe, "small", active["guard_i"])
         _apply_common(record, relation, gap_bars)
         return record
 
@@ -247,13 +271,9 @@ def _small_record(base, trace, snap, births, deaths, i, dates, symbol, timeframe
         record["old_final_progress_extreme_price"] = transition["progress_extreme_price"]
         record["transition_boundary_high"] = transition["transition_boundary_high"]
         record["transition_boundary_low"] = transition["transition_boundary_low"]
-        candidate = _select_candidate(trace["candidates"])
-        if candidate is not None:
-            record["active_candidate_guard_pivot_id"] = _pivot_id(
-                symbol, timeframe, "small", candidate["pivot_i"])
-            record["active_candidate_direction"] = candidate["direction"]
         record["transition_span"] = i - transition["i"]
         record["ambiguous_intraday_event"] = bool(transition.get("ambig"))
+    _apply_candidates(record, trace["candidates"], symbol, timeframe)
     _apply_common(record, relation, gap_bars)
     return record
 
@@ -262,12 +282,46 @@ def _big_pivot(P, start, end, high):
     values = range(start, end + 1)
     return (max if high else min)(values, key=lambda x: P[x])
 
-def _big_guard_index(wave, i, H, L):
-    direction = wave["dir"]
-    values = L if direction == "UP" else H
-    wanted = wave["guard"]
-    matches = [j for j in range(wave["b"], i + 1) if values[j] == wanted]
-    return matches[-1] if matches else wave["b"]
+def _big_guard_index(wave, i, H, L, born_zone0=None):
+    """大波段在第 i 根的守护点 (pivot_index, price)：按换位记录推「当根」值（v1.1 / A3 修正）。
+    最后一次 i 根及之前的换位决定；尚无换位时 = 出生所依小波段的盘整低点/高点（zone[0]）。
+    旧实现拿波段最终守护价在 [b, i] 里找，守护点上移过的波段前段全错（314 只实测错 99.97%）。"""
+    up = wave["dir"] == "UP"
+    P = L if up else H
+    moves = [m for m in wave["moves"] if m["i"] <= i]
+    if moves:
+        move = moves[-1]
+        return _big_pivot(P, move["top"][0], move["i"], up), move["g"]
+    first = wave["b"] if born_zone0 is None else born_zone0.get(wave["b"], wave["b"])
+    return first, P[first]
+
+
+def _big_series(waves, H, L, n, born_zone0):
+    """大波段活波段逐根的 (守护点, 进度极值)，一次线性扫描，避免逐根回看 [b, i]。"""
+    guard_series = [None] * n
+    ext_series = [None] * n
+    for wave in waves:
+        up = wave["dir"] == "UP"
+        P = L if up else H
+        X = H if up else L
+        start = wave.get("since", wave["b"])
+        end = wave["d"] if wave.get("d") is not None else n - 1
+        moves = wave["moves"]
+        mi = 0
+        first = born_zone0.get(wave["b"], wave["b"])
+        guard = (first, P[first])
+        ext_i = wave["b"]
+        for i in range(wave["b"], end + 1):
+            if i > wave["b"] and ((X[i] > X[ext_i]) if up else (X[i] < X[ext_i])):
+                ext_i = i
+            while mi < len(moves) and moves[mi]["i"] <= i:
+                move = moves[mi]
+                guard = (_big_pivot(P, move["top"][0], move["i"], up), move["g"])
+                mi += 1
+            if i >= start:
+                guard_series[i] = guard
+                ext_series[i] = (ext_i, X[ext_i])
+    return guard_series, ext_series
 
 def _big_wave_at(waves, i):
     candidates = [w for w in waves if w.get("since", w["b"]) <= i and
@@ -284,8 +338,10 @@ def _big_previous(waves, wave):
 
 
 def _big_record(base, snap, waves, small_trace, small_events, i, dates, symbol, timeframe,
-                relation, gap_bars, source_run_id, run_id, sample_version, H, L):
+                relation, gap_bars, source_run_id, run_id, sample_version, H, L,
+                series=None, born_zone0=None):
     record = dict(base)
+    guard_series, ext_series = series if series is not None else (None, None)
     if snap is not None:
         wave = _big_wave_at(waves, i)
         direction = snap["dir"]
@@ -294,20 +350,20 @@ def _big_record(base, snap, waves, small_trace, small_events, i, dates, symbol, 
         record["direction"] = direction
         if wave is not None:
             record["wave_id"] = _wave_id(symbol, timeframe, "big", wave["b"])
-            guard_index = _big_guard_index(wave, i, H, L)
-            record["active_candidate_guard_pivot_id"] = _pivot_id(
-                symbol, timeframe, "big", guard_index)
-            record["active_candidate_direction"] = direction
-            start = wave["b"]
-            guard_index = None
-            if wave["moves"]:
-                moves = [m for m in wave["moves"] if m["i"] <= i]
-                if moves:
-                    move = moves[-1]
-                    guard_index = _big_pivot(L if direction == "UP" else H,
-                                             move["top"][0], move["i"], direction != "UP")
-                    record["active_candidate_guard_pivot_id"] = _pivot_id(
-                        symbol, timeframe, "big", guard_index)
+            # v1.1（B1 正名 + A3 修正）：当根守护点与进度极值，用逐根预计算的序列
+            if guard_series is not None and guard_series[i] is not None:
+                guard_index, guard_price = guard_series[i]
+            else:
+                guard_index, guard_price = _big_guard_index(wave, i, H, L, born_zone0)
+            record["active_guard_pivot_id"] = _pivot_id(symbol, timeframe, "big", guard_index)
+            record["active_guard_price"] = guard_price
+            if ext_series is not None and ext_series[i] is not None:
+                ext_index, ext_price = ext_series[i]
+            else:
+                ext_index = _big_pivot(H if direction == "UP" else L, wave["b"], i, direction == "UP")
+                ext_price = H[ext_index] if direction == "UP" else L[ext_index]
+            record["progress_extreme_pivot_id"] = _pivot_id(symbol, timeframe, "big", ext_index)
+            record["progress_extreme_price"] = ext_price
             birth_event = next((e for e in small_events
                                 if e["kind"] == "born" and e["i"] == wave["b"]), None)
             if i == wave["since"]:
@@ -343,15 +399,9 @@ def _big_record(base, snap, waves, small_trace, small_events, i, dates, symbol, 
         record["old_wave_id"] = _wave_id(symbol, timeframe, "big", dead["b"])
         record["old_direction"] = dead["dir"]
         record["break_dt"] = base["bar_dt"]
-        guard_index = dead["b"]
-        if dead["moves"]:
-            moves = [m for m in dead["moves"] if m["i"] <= i]
-            if moves:
-                move = moves[-1]
-                guard_index = _big_pivot(L if dead["dir"] == "UP" else H,
-                                         move["top"][0], move["i"], dead["dir"] != "UP")
+        guard_index, guard_price = _big_guard_index(dead, i, H, L, born_zone0)
         record["broken_guard_pivot_id"] = _pivot_id(symbol, timeframe, "big", guard_index)
-        record["broken_guard_price"] = dead["guard"]
+        record["broken_guard_price"] = guard_price
         ext_index = _big_pivot(H if dead["dir"] == "UP" else L, dead["b"], i, dead["dir"] == "UP")
         record["old_final_progress_extreme_pivot_id"] = _pivot_id(
             symbol, timeframe, "big", ext_index)
@@ -373,34 +423,76 @@ def _big_record(base, snap, waves, small_trace, small_events, i, dates, symbol, 
             record["old_wave_id"] = _wave_id(symbol, timeframe, "big", last_dead["b"])
             record["old_direction"] = last_dead["dir"]
             record["break_dt"] = dates[last_dead["d"]]
-            guard_index = last_dead["b"]
-            if last_dead["moves"]:
-                moves = [m for m in last_dead["moves"] if m["i"] <= last_dead["d"]]
-                if moves:
-                    move = moves[-1]
-                    guard_index = _big_pivot(L if last_dead["dir"] == "UP" else H,
-                                             move["top"][0], move["i"], last_dead["dir"] != "UP")
+            guard_index, guard_price = _big_guard_index(
+                last_dead, last_dead["d"], H, L, born_zone0)
             record["broken_guard_pivot_id"] = _pivot_id(symbol, timeframe, "big", guard_index)
-            record["broken_guard_price"] = last_dead["guard"]
+            record["broken_guard_price"] = guard_price
             ext_index = _big_pivot(H if last_dead["dir"] == "UP" else L,
                                    last_dead["b"], last_dead["d"], last_dead["dir"] == "UP")
             record["old_final_progress_extreme_pivot_id"] = _pivot_id(
                 symbol, timeframe, "big", ext_index)
-            record["old_final_progress_extreme_price"] = (H[ext_index] if last_dead["dir"] == "UP"
-                                                          else L[ext_index])
+            record["old_final_progress_extreme_price"] = (
+                H[ext_index] if last_dead["dir"] == "UP" else L[ext_index])
             record["transition_boundary_high"] = max(
                 record["old_final_progress_extreme_price"], record["broken_guard_price"])
             record["transition_boundary_low"] = min(
                 record["old_final_progress_extreme_price"], record["broken_guard_price"])
             record["transition_span"] = i - last_dead["d"]
             record["ambiguous_intraday_event"] = False
+    # v1.1（B3 裁决 B）：大层候选 = 小层候选原样（小候选一出生，大波段必在同一根出生）。
+    # 调用方传入的是本根的小层 trace 条目（small_trace[i]）。
+    _apply_candidates(record, small_trace["candidates"], symbol, timeframe)
     _apply_common(record, relation, gap_bars)
     return record
 
 
+def _born_zone0(events):
+    return {e["i"]: e["zone"][0] for e in events if e["kind"] == "born"}
+
+
+def collect_dead_waves(symbol, bars, timeframe="D1"):
+    """v1.1：为跨标的分位池收集本标的已死波段（与 `python -m malf` 的 add_meta 同口径）。
+    返回 dict(small=[...], big=[...])：每条带 dir / dd（死亡日）/ final_span，读数字段小层 n、大层 cnt。"""
+    rows = _normalize_bars(symbol, bars, timeframe)
+    H = [_px(row[2]) for row in rows]
+    L = [_px(row[3]) for row in rows]
+    events, small_snaps = small_run(rows)
+    sw = small_waves(events)
+    bigs, alive = big_run(H, L, sw)
+    big_snaps_list = big_snaps(H, L, bigs, alive)
+    small = [dict(dir=w["dir"], dd=rows[w["d"]][0], final_span=w["final_span"], n=w["n"])
+             for w in sw if w["d"] is not None]
+    big = [dict(dir=w["dir"], dd=rows[w["d"]][0], final_span=big_final_span(w, big_snaps_list),
+                cnt=w["cnt"]) for w in bigs]
+    return dict(small=small, big=big)
+
+
+def build_rank_pools(dead_by_layer):
+    """dead_by_layer: dict(small=[...], big=[...])（见 collect_dead_waves）
+    → dict(small=ExpandingPool, big=ExpandingPool)。"""
+    from malf.percentile import ExpandingPool
+    return dict(small=ExpandingPool(dead_by_layer["small"], "n"),
+                big=ExpandingPool(dead_by_layer["big"], "cnt"))
+
+
+def _fill_rank(record, pool, date, snap):
+    """4.3.3：活波段才有；池不足 30 条为 None。"""
+    if snap is None:
+        return
+    sorted_n, sorted_span = pool.before(date, snap["dir"])
+    record["update_rank"] = pct(sorted_n, snap["n"])
+    record["stagnation_rank"] = pct(sorted_span, snap["no_new_span"])
+
+
 def build_wave_positions(symbol, bars, *, source_run_id, run_id, timeframe="D1",
-                         sample_version=DEFAULT_SAMPLE_VERSION, calendar=None):
-    """Build deterministic small/big WavePosition records for one symbol."""
+                         sample_version=DEFAULT_SAMPLE_VERSION, calendar=None,
+                         rank_pools=None):
+    """Build deterministic small/big WavePosition records for one symbol.
+
+    rank_pools（v1.1）：可选 dict(small=ExpandingPool, big=ExpandingPool)，由调用方用全市场
+    已死波段建好（build_rank_pools）。提供时按 4.3.3 给活波段填 update_rank / stagnation_rank：
+    池 = 同级别、同方向、死亡日 <= 当日（含当日跨股），不足 30 条为 None。池按标的顺序使用：
+    每只标的起始日 seek 一次，之后日期递增。"""
     source_run_id = _require_run_id(source_run_id, "source_run_id")
     run_id = _require_run_id(run_id, "run_id")
     if not isinstance(sample_version, str) or not sample_version.strip():
@@ -415,6 +507,8 @@ def build_wave_positions(symbol, bars, *, source_run_id, run_id, timeframe="D1",
     bigs, big_alive = big_run(H, L, small_waves_list)
     big_snaps_list = big_snaps(H, L, bigs, big_alive)
     all_big_waves = bigs + ([big_alive] if big_alive is not None else [])
+    born_zone0 = _born_zone0(events)
+    guard_series, ext_series = _big_series(all_big_waves, H, L, len(rows), born_zone0)
     gap_small = gap_big = None
     if calendar is not None:
         cumulative = cum_gap(dates, calendar)
@@ -428,6 +522,9 @@ def build_wave_positions(symbol, bars, *, source_run_id, run_id, timeframe="D1",
         for i, snap in enumerate(big_snaps_list):
             if snap is not None:
                 gap_big[i] = snap["gap_bars"]
+    if rank_pools is not None:
+        for pool in rank_pools.values():
+            pool.seek(dates[0])
 
     records = []
     for i, date in enumerate(dates):
@@ -440,7 +537,11 @@ def build_wave_positions(symbol, bars, *, source_run_id, run_id, timeframe="D1",
         big_record = _big_record(
             base_big, big_snaps_list[i], all_big_waves, small_trace[i], events, i, dates,
             symbol, timeframe, relation, None if gap_big is None else gap_big[i],
-            source_run_id, run_id, sample_version, H, L)
+            source_run_id, run_id, sample_version, H, L,
+            series=(guard_series, ext_series), born_zone0=born_zone0)
+        if rank_pools is not None:
+            _fill_rank(small_record, rank_pools["small"], date, small_snaps[i])
+            _fill_rank(big_record, rank_pools["big"], date, big_snaps_list[i])
         records.extend((small_record, big_record))
     validate_wave_positions(records)
     return records
@@ -511,6 +612,45 @@ def validate_wave_position(record):
         actual = record.get(key)
         if actual != expected:
             raise ValueError("%s must be '%s' (got '%s')" % (key, expected, actual))
+
+    # v1.1 contract: candidates / active guard / progress extreme / rank
+    count = record["candidate_count"]
+    if not isinstance(count, int) or isinstance(count, bool) or count not in (0, 1, 2):
+        raise ValueError("candidate_count must be 0, 1 or 2")
+    present = 0
+    for prefix in CANDIDATE_PREFIXES:
+        pivot_id = record[prefix + "_candidate_guard_pivot_id"]
+        companions = [record[prefix + "_candidate_" + f] for f in CANDIDATE_FIELDS[1:]]
+        if pivot_id is None:
+            if any(v is not None for v in companions):
+                raise ValueError("%s candidate fields require guard_pivot_id" % prefix)
+        else:
+            present += 1
+            if any(v is None for v in companions):
+                raise ValueError("%s candidate is missing companion fields" % prefix)
+    if present != count:
+        raise ValueError("candidate_count does not match published candidates")
+    for field in PRICE_FIELDS:
+        value = record[field]
+        if value is not None and (not isinstance(value, int) or isinstance(value, bool) or value < 0):
+            raise ValueError("%s must be non-negative integer or null" % field)
+    for prefix in CANDIDATE_PREFIXES:
+        value = record[prefix + "_candidate_void_count"]
+        if value is not None and (not isinstance(value, int) or isinstance(value, bool) or value < 0):
+            raise ValueError("%s_candidate_void_count must be non-negative integer or null" % prefix)
+    alive = record["system_state"] in ("up_alive", "down_alive")
+    own = ("active_guard_pivot_id", "active_guard_price",
+           "progress_extreme_pivot_id", "progress_extreme_price")
+    if alive:
+        if any(record[f] is None for f in own):
+            raise ValueError("alive record requires active guard and progress extreme")
+    elif any(record[f] is not None for f in own):
+        raise ValueError("active guard / progress extreme only on alive records")
+    for field in RANK_FIELDS:
+        value = record[field]
+        if value is not None and (not isinstance(value, (int, float)) or isinstance(value, bool)
+                                  or not 0 <= value <= 1):
+            raise ValueError("%s must be a number in [0, 1] or null" % field)
     return True
 
 
@@ -552,8 +692,9 @@ def write_wave_positions(records, path, *, ordered=False):
 
 def write_run_metadata(path, *, source_run_id, run_id, input_path, record_count,
                        symbol_count, first_bar_dt, last_bar_dt,
-                       sample_version=DEFAULT_SAMPLE_VERSION):
-    """Write reproducibility metadata for a Service JSONL run."""
+                       sample_version=DEFAULT_SAMPLE_VERSION, extra=None):
+    """Write reproducibility metadata for a Service JSONL run.
+    extra（v1.1）：可选 dict，并入 metadata（如分位池规模、rank 是否注入）。"""
     source_run_id = _require_run_id(source_run_id, "source_run_id")
     run_id = _require_run_id(run_id, "run_id")
     if not isinstance(sample_version, str) or not sample_version.strip():
@@ -569,6 +710,8 @@ def write_run_metadata(path, *, source_run_id, run_id, input_path, record_count,
         first_bar_dt=first_bar_dt,
         last_bar_dt=last_bar_dt,
     )
+    if extra:
+        metadata.update(extra)
     with open(path, "w", encoding="utf-8", newline="\n") as stream:
         dump(metadata, stream, ensure_ascii=False, separators=(",", ":"))
         stream.write("\n")

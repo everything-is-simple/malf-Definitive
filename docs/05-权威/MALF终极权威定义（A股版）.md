@@ -487,7 +487,11 @@ CandidateGuard = {
 }
 ```
 
-`pivot_id` 是候选盘整低点 / 高点的确定性标识；`direction` 取 `UP` 或 `DN`；`pivot_price` 与 `gate_price` 使用 §5.2 的整数价格比较域；`void_count` 是盘整作废重来次数。候选对象条款已编号；当前 Service 仅发布过渡记录中的 `active_candidate_guard_pivot_id` / `active_candidate_direction` 两个标量，`pivot_price`、`gate_price`、`void_count` 的完整字段发布待补，不另建第二个独立结构。
+`pivot_id` 是候选盘整低点 / 高点的确定性标识；`direction` 取 `UP` 或 `DN`；`pivot_price` 与 `gate_price` 使用 §5.2 的整数价格比较域；`void_count` 是盘整作废重来次数。候选对象条款已编号，不另建第二个独立结构。
+
+【已裁决（2026-12-01，schema v1.1，B3 选 B）】**双候选各发各的，不选一个。** 过渡区里向上、向下两张表同时跑，各有候选；v1.0 只发一个标量，选法是 "枢轴最新者"，314 只实测这个标量猜下一支出生方向的命中率 51.0%（抛硬币 50%），等于把硬币藏进字段。v1.1 起 CandidateGuard 五字段按方向前缀平铺进 WavePosition：`up_candidate_guard_pivot_id` / `up_candidate_pivot_price` / `up_candidate_gate_price` / `up_candidate_void_count`，下跌镜像 `down_candidate_*`；`direction` 由前缀表达；另给 `candidate_count`（0 / 1 / 2）。v1.0 的 `active_candidate_guard_pivot_id` / `active_candidate_direction` 两个标量废止。候选只在 Core 无活波段时存在（过渡区、以及未初始化阶段已有盘整时），活波段记录一律 `candidate_count = 0`。**大层候选 = 小层候选原样**（同一 `pivot_id`、同一门禁），只出现在大层非活记录上：依据 4.6.2，小候选一出生，大波段必在同一根出生，大层不需要另一套候选。设计见 `04-设计/09-Service-schema-v1.1设计.md`。
+
+【已裁决（2026-12-01，schema v1.1，B1 选乙）】**活波段的守护点与进度极值用自己的字段**：`active_guard_pivot_id` / `active_guard_price`（当根生效的守护点）与 `progress_extreme_pivot_id` / `progress_extreme_price`（当根为止的本波段最高 / 最低）。v1.0 把活波段守护枢轴寄存在 "候选" 字段里，名实不符，v1.1 起不再写入候选字段。同轮修正（A3）：大层守护枢轴此前用波段最终守护价回找，守护点上移过的波段前段位置全错（314 只 323,159 根活记录错 323,048 根），现按换位记录取 "当根" 值；`broken_guard_price` 不受影响。
 
 * **不再有候选替换。** v1.4 的 D15、T5、O4（"只认最新候选、后来的一律替换"）是过渡区里逐根找极值时代的规则；盘整机制下候选只在 "没上破先破低点" 时作废、从新低点重找（4.6.7），不存在候选 L1 / L2 互相替换，也不存在候选 L 被候选 H 顶掉。这组规则整组冻结为历史规则，不再适用；`candidate_replacement_count` 不再统计。
 
@@ -613,27 +617,28 @@ flowchart TD
 | `core_event_ordering_version` | `core-event-order-v1` | 事件顺序变化时递增 |
 | `price_compare_policy` | `hfq_x100_halfup_v1` | 价格比较域变化时递增 |
 | `sample_version` | `input-defined-v1` | 输入样本定义变化时变更；不得改变既有 expanding-pool 计算 |
-| `service_version` | `malf-service-v1.0` | Service 接口语义或发布约定变化时递增 |
-| `schema_version` | `wave-position-v1.0` | 字段、类型、枚举或键约定变化时递增 |
+| `service_version` | `malf-service-v1.1` | Service 接口语义或发布约定变化时递增（2026-12-01 v1.0→v1.1：双候选、活波段守护点 / 进度极值、rank 注入、A3 守护枢轴修正；规则版本不变） |
+| `schema_version` | `wave-position-v1.1` | 字段、类型、枚举或键约定变化时递增（v1.0 46 键 → v1.1 57 键：−2 旧候选标量，+4 守护点 / 进度极值，+9 双候选 + 计数） |
 
 语义规则变化至少递增对应规则版本；仅 schema 字段、类型、枚举或自然键变化时递增 `schema_version` 与 `service_version`；仅输入数据或其覆盖范围变化时变更 `source_run_id`。同一运行不得混用注册值。
 
-【本轮更新】下表按 `malf/service.py` 已实现并由 `tests/test_service.py` 验证的字段状态标注；“已交付”限于当前单标的 JSONL schema，不表示全历史 Service 运行已完成。
+【本轮更新】下表按 `malf/service.py`（v1.1）已实现并由 `tests/test_service.py` 验证的字段状态标注；"已交付"限于单标的 JSONL schema，全历史运行状态见 `07-证据/`。
 
-| 字段组 | 当前交付状态 |
+| 字段组 | 当前交付状态（v1.1） |
 |---|---|
 | `symbol`, `timeframe`, `bar_dt`, `layer`, `wave_id` | 已交付；`layer` 为 `small` / `big`，`timeframe` 为 `D1`；ID 确定性生成 |
 | `system_state`, `wave_core_state`, `direction`, `old_wave_id`, `old_direction`, `break_dt` | 已交付；过渡记录保留旧方向，过渡态 `wave_core_state` 为 null |
-| `broken_guard_pivot_id` / `broken_guard_price`, `old_final_progress_extreme_pivot_id` / `_price`, `transition_boundary_high` / `_low` | 已交付于已终止小/大层与过渡记录；当前活波段的 progress extreme 独立字段未交付 |
-| `active_candidate_guard_pivot_id`, `active_candidate_direction` | 已交付为过渡候选 ID/方向 scalar；候选对象 `pivot_price`, `gate_price`, `void_count` 未进入当前 schema，待补 |
+| `broken_guard_pivot_id` / `broken_guard_price`, `old_final_progress_extreme_pivot_id` / `_price`, `transition_boundary_high` / `_low` | 已交付于已终止小/大层与过渡记录；大层守护枢轴 2026-12-01 改按换位记录取当根值（A3） |
+| `active_guard_pivot_id`, `active_guard_price`, `progress_extreme_pivot_id`, `progress_extreme_price` | 已交付于活波段记录（两层）；非活记录为 null（B1，2026-12-01） |
+| `candidate_count`, `up_candidate_*`（4）, `down_candidate_*`（4） | 已交付；双候选各发各的，大小两层同根原样一致，只出现在非活记录（B3，2026-12-01）；v1.0 的 `active_candidate_guard_pivot_id` / `active_candidate_direction` 已废止 |
 | `birth_bar_id`, `confirmed_wave_id`, `birth_type`, `consolidation_span`, `void_count`, `transition_span` | 已交付于可归因的出生记录；大层倒算继承受 P28 `since` 时点控制 |
 | `new_count`, `no_new_span`, `wave_age`, `hl_count`, `phase` | 已交付；沿用 Core 快照值 |
-| `update_rank`, `stagnation_rank` | 字段已交付，单标的 assembler 不计算，均为 null；已构建历史 rank 注入接口待补 |
+| `update_rank`, `stagnation_rank` | 已交付（2026-12-01）：调用方提供全市场已死波段分位池时按 4.3.3 填充（同级别、同方向、死亡日 ≤ 当日，池 < 30 为 null）；不提供时为 null。池含标的自身已死波段（现行口径） |
 | `layer_relation`, `small_below_big_high`, `gap_bars`, `ambiguous_intraday_event` | 已交付；无 calendar 时 `gap_bars` 为 null，calendar 只作审计不改变结构字段 |
 | `core_rule_version`, `lifespan_rule_version`, `pivot_detection_rule_version`, `core_event_ordering_version`, `price_compare_policy`, `sample_version`, `service_version`, `schema_version`, `source_run_id`, `run_id` | 已交付并按 §4.2.10 注册；两个 run ID 必须由调用方提供 |
 | `open_transition_id` | 不属于当前 canonical schema；不输出 |
 
-全历史 Service JSONL 与跨样本 rank 注入尚未运行 / 实现，不据此宣称全市场完整发布闭环。
+全历史 Service JSONL：v1.0 已于 2026-12-01 首次全量发布（36,743,068 条，`07-证据/15`）；v1.1 全历史带 rank 的发布与验收记录见 `07-证据/` 对应条目。
 
 ### 4.3 Lifespan：统计层
 
@@ -847,19 +852,20 @@ percentile_rank(x, sample) = count(x_i < x) / N
 | ------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | 身份      | symbol, timeframe, bar_dt, layer, wave_id                                                                                                                                                                                                                                                                               |
 | Core 状态 | system_state, wave_core_state, direction, old_wave_id, old_direction, break_dt                                                                                                                                                                                                                                          |
-| 过渡追溯    | broken_guard_pivot_id, broken_guard_price, old_final_progress_extreme_pivot_id, old_final_progress_extreme_price, transition_boundary_high, transition_boundary_low, active_candidate_guard_pivot_id, active_candidate_direction, birth_bar_id, confirmed_wave_id |
+| 过渡追溯    | broken_guard_pivot_id, broken_guard_price, old_final_progress_extreme_pivot_id, old_final_progress_extreme_price, transition_boundary_high, transition_boundary_low, candidate_count, up_candidate_guard_pivot_id, up_candidate_pivot_price, up_candidate_gate_price, up_candidate_void_count, down_candidate_guard_pivot_id, down_candidate_pivot_price, down_candidate_gate_price, down_candidate_void_count, birth_bar_id, confirmed_wave_id |
+| 活波段当根  | active_guard_pivot_id, active_guard_price, progress_extreme_pivot_id, progress_extreme_price（v1.1，2026-12-01） |
 | 统计      | new_count, no_new_span, wave_age, transition_span, update_rank, stagnation_rank                                                                                                                                                                                                                                          |
 | 出生描述    | birth_type, consolidation_span, void_count                                                                                                                                                                                                                                                                              |
 | 两层关系与审计 | hl_count, phase, layer_relation, small_below_big_high, gap_bars, ambiguous_intraday_event                                                                                                                                                                                                                               |
 | 版本与运行 | core_rule_version, lifespan_rule_version, pivot_detection_rule_version, core_event_ordering_version, price_compare_policy, sample_version, service_version, schema_version, source_run_id, run_id |
 
-`layer` 严格取 `small` 或 `big`；`timeframe` 当前严格取 `D1`。同一 bar 的两层记录因此可独立识别；所有 pivot ID 与 wave ID 均为确定性字符串，不使用 UUID。未适用字段为 JSON `null`。单标的 Service 不计算历史 rank，`update_rank` 与 `stagnation_rank` 仅在调用方提供已构建的分位值时填充，否则为 `null`。
+`layer` 严格取 `small` 或 `big`；`timeframe` 当前严格取 `D1`。同一 bar 的两层记录因此可独立识别；所有 pivot ID 与 wave ID 均为确定性字符串，不使用 UUID。未适用字段为 JSON `null`。`update_rank` 与 `stagnation_rank` 仅在调用方提供全市场已死波段分位池（`malf/percentile.py` `ExpandingPool`，`build_rank_pools`）时按 4.3.3 填充，否则为 `null`；单标的 assembler 自身不建池。
 
 * 自然键唯一：`symbol + timeframe + bar_dt + layer + service_version`（S14）。
 
-* 【勘误（2026-11-28，C26）】过渡追溯组的 `confirmation_pivot_id` 是 v1.4 遗留字段名；现行 Service 使用 `birth_bar_id`，即上破 / 下破门禁的 bar 标识。`active_candidate_guard_pivot_id` 对应盘整低点 / 高点。
+* 【勘误（2026-11-28，C26）】过渡追溯组的 `confirmation_pivot_id` 是 v1.4 遗留字段名；现行 Service 使用 `birth_bar_id`，即上破 / 下破门禁的 bar 标识。候选枢轴对应盘整低点 / 高点；字段名 v1.1 起为 `up_candidate_guard_pivot_id` / `down_candidate_guard_pivot_id`（2026-12-01）。
 
-* O7 Service 当前已交付上述 scalar schema、版本注册、run 绑定、确定性 ID、已测试的过渡追溯、层关系、`gap_bars`（有 calendar 时）与 JSONL / metadata writer；未提供 calendar 时 `gap_bars` 为 `null`。CandidateGuard 的 `pivot_price`、`gate_price`、`void_count` 完整字段尚未进入当前 WavePosition schema，历史 rank 注入接口也尚未交付；两者均待补。
+* O7 Service 当前已交付上述 scalar schema、版本注册、run 绑定、确定性 ID、已测试的过渡追溯、层关系、`gap_bars`（有 calendar 时）与 JSONL / metadata writer；未提供 calendar 时 `gap_bars` 为 `null`。CandidateGuard 五字段与历史 rank 注入已于 2026-12-01（schema v1.1）交付；双候选、活波段守护点 / 进度极值、A3 大层守护枢轴修正同轮落地，详见 `04-设计/09-Service-schema-v1.1设计.md` 与 `07-证据/`。
 
 * 系统状态为过渡区时，direction 必须是旧波段的方向（L-T5）。
 

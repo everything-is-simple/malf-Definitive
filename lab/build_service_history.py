@@ -20,7 +20,8 @@ import sys
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 
-from malf.service import build_wave_positions, write_run_metadata, write_wave_positions
+from malf.service import (build_rank_pools, build_wave_positions, collect_dead_waves,
+                          write_run_metadata, write_wave_positions)
 
 
 def group_spans(path):
@@ -63,7 +64,25 @@ def iter_group_bars(path, span):
                    float(fields[4]), float(fields[5]))
 
 
-def iter_symbol_records(input_path, source_run_id, run_id, stats):
+def build_pools(input_path, stats):
+    """v1.1 第一遍：只跑 Core，收全市场已死波段建分位池（与 `python -m malf` 同口径）。"""
+    dead = dict(small=[], big=[])
+    spans = sorted(group_spans(input_path))
+    for n, span in enumerate(spans, 1):
+        bars = list(iter_group_bars(input_path, span))
+        part = collect_dead_waves(span[0], bars)
+        dead["small"].extend(part["small"])
+        dead["big"].extend(part["big"])
+        if n % 500 == 0:
+            print("pass1 symbols=%d dead_small=%d dead_big=%d" %
+                  (n, len(dead["small"]), len(dead["big"])), flush=True)
+    stats["rank_pool"] = {
+        layer: {d: sum(1 for w in dead[layer] if w["dir"] == d) for d in ("UP", "DN")}
+        for layer in ("small", "big")}
+    return build_rank_pools(dead)
+
+
+def iter_symbol_records(input_path, source_run_id, run_id, stats, rank_pools=None):
     for span in sorted(group_spans(input_path)):
         symbol = span[0]
         bars = list(iter_group_bars(input_path, span))
@@ -78,7 +97,7 @@ def iter_symbol_records(input_path, source_run_id, run_id, stats):
             else:
                 stats["last_bar_dt"] = max(stats["last_bar_dt"], date)
         records = build_wave_positions(
-            symbol, bars, source_run_id=source_run_id, run_id=run_id)
+            symbol, bars, source_run_id=source_run_id, run_id=run_id, rank_pools=rank_pools)
         stats["symbol_count"] += 1
         stats["record_count"] += len(records)
         if stats["symbol_count"] % 100 == 0:
@@ -93,6 +112,8 @@ def main():
     parser.add_argument("output_dir")
     parser.add_argument("--source-run-id", required=True)
     parser.add_argument("--run-id", required=True)
+    parser.add_argument("--no-rank", action="store_true",
+                        help="skip pass 1 and leave update_rank / stagnation_rank null")
     args = parser.parse_args()
 
     os.makedirs(args.output_dir, exist_ok=True)
@@ -100,10 +121,19 @@ def main():
     metadata_path = os.path.join(args.output_dir, "run_metadata.json")
     temp_jsonl = jsonl_path + ".tmp"
     temp_metadata = metadata_path + ".tmp"
-    stats = dict(record_count=0, symbol_count=0, first_bar_dt=None, last_bar_dt=None)
+    stats = dict(record_count=0, symbol_count=0, first_bar_dt=None, last_bar_dt=None,
+                 rank_pool=None)
+    rank_pools = None
+    if not args.no_rank:
+        import time
+        t0 = time.time()
+        rank_pools = build_pools(args.input_path, stats)
+        print("pass1 done in %.0fs" % (time.time() - t0), flush=True)
+    extra = dict(rank_injected=rank_pools is not None, rank_pool=stats["rank_pool"],
+                 rank_rule="malf/percentile.py ExpandingPool; same level+direction, dd<=bar date, MIN_POOL=30")
     try:
         write_wave_positions(
-            iter_symbol_records(args.input_path, args.source_run_id, args.run_id, stats),
+            iter_symbol_records(args.input_path, args.source_run_id, args.run_id, stats, rank_pools),
             temp_jsonl,
             ordered=True,
         )
@@ -116,6 +146,7 @@ def main():
             symbol_count=stats["symbol_count"],
             first_bar_dt=stats["first_bar_dt"],
             last_bar_dt=stats["last_bar_dt"],
+            extra=extra,
         )
         os.replace(temp_jsonl, jsonl_path)
         os.replace(temp_metadata, metadata_path)

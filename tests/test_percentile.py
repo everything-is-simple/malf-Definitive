@@ -8,10 +8,13 @@
 - 时点纪律（P10/P25）：死亡日期 ≤ 查询日期（含当日）；查询日期递增
 - count_key：大波段用 cnt 建池
 - ExpandingPool 单调性：同日查询共享同一截止池，不回退
+- v1.1 计数器实现 vs 旧排序列表实现：随机流（含双向 seek）逐查询对照
 """
 import os
+import random
 import sys
 import unittest
+from bisect import bisect_left, bisect_right, insort
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from malf.percentile import pct, ExpandingPool, MIN_POOL
@@ -98,6 +101,97 @@ class TestExpandingPool(unittest.TestCase):
         n, sp = p.before('2020-12-31', 'UP')
         self.assertEqual(list(n), [10, 18])   # 读的是 cnt 列，不是 n
         self.assertEqual(list(sp), [4, 8])
+
+
+class _RefPool:
+    """旧实现参照（逐条 insort 维护升序列表，seek 整池重排）——仅测试对照用。"""
+
+    def __init__(self, ws, count_key='n'):
+        self._ck = count_key
+        self._deaths = {}
+        self._cur = {}
+        for d in ('UP', 'DN'):
+            self._deaths[d] = sorted((w for w in ws if w['dir'] == d and w.get('dd') is not None),
+                                     key=lambda w: w['dd'])
+            self._cur[d] = dict(n=[], span=[], i=0)
+
+    def seek(self, date):
+        for d in ('UP', 'DN'):
+            k = bisect_right([w['dd'] for w in self._deaths[d]], date)
+            c = self._cur[d]
+            c['n'] = sorted(w[self._ck] for w in self._deaths[d][:k])
+            c['span'] = sorted(w['final_span'] for w in self._deaths[d][:k])
+            c['i'] = k
+
+    def before(self, date, d):
+        c = self._cur[d]
+        deaths = self._deaths[d]
+        while c['i'] < len(deaths) and deaths[c['i']]['dd'] <= date:
+            w = deaths[c['i']]
+            insort(c['n'], w[self._ck])
+            insort(c['span'], w['final_span'])
+            c['i'] += 1
+        return c['n'], c['span']
+
+
+class TestCounterEquivalence(unittest.TestCase):
+    """v1.1 计数器实现必须与旧排序列表实现逐查询等价（含双向 seek）。"""
+
+    def _random_waves(self, rng, n_waves):
+        ws = []
+        for _ in range(n_waves):
+            d = rng.choice(('UP', 'DN'))
+            dd = '20%02d-%02d-%02d' % (rng.randint(0, 26), rng.randint(1, 12), rng.randint(1, 28))
+            ws.append(dict(dir=d, dd=dd, n=rng.randint(1, 40),
+                           final_span=rng.randint(0, 60), cnt=rng.randint(1, 80)))
+        return ws
+
+    def test_random_stream_with_bidirectional_seek(self):
+        for seed in (7, 42, 2026):
+            rng = random.Random(seed)
+            ws = self._random_waves(rng, 400)
+            new = ExpandingPool(ws, 'n')
+            ref = _RefPool(ws, 'n')
+            dates = ['20%02d-%02d-%02d' % (rng.randint(0, 26), rng.randint(1, 12), rng.randint(1, 28))
+                     for _ in range(30)]
+            for _ in range(120):
+                op = rng.random()
+                date = rng.choice(dates)
+                d = rng.choice(('UP', 'DN'))
+                if op < 0.35:
+                    new.seek(date)
+                    ref.seek(date)
+                else:
+                    a_n, a_s = new.before(date, d)
+                    b_n, b_s = ref.before(date, d)
+                    self.assertEqual(list(a_n), list(b_n), 'seed=%d' % seed)
+                    self.assertEqual(list(a_s), list(b_s), 'seed=%d' % seed)
+                    for x in range(0, 45):
+                        self.assertEqual(pct(a_n, x), pct(b_n, x), 'seed=%d x=%d' % (seed, x))
+                    for x in range(0, 65):
+                        self.assertEqual(pct(a_s, x), pct(b_s, x), 'seed=%d x=%d' % (seed, x))
+            # 末态全量对照（两方向两键）
+            for d in ('UP', 'DN'):
+                a_n, a_s = new.before('2099-12-31', d)
+                b_n, b_s = ref.before('2099-12-31', d)
+                self.assertEqual(list(a_n), list(b_n))
+                self.assertEqual(list(a_s), list(b_s))
+
+    def test_seek_backward_then_forward(self):
+        rng = random.Random(99)
+        ws = self._random_waves(rng, 200)
+        new = ExpandingPool(ws, 'n')
+        ref = _RefPool(ws, 'n')
+        for date in ('2026-01-01', '2010-06-15', '2018-03-03', '2003-01-01', '2026-12-31'):
+            new.seek(date)
+            ref.seek(date)
+            for d in ('UP', 'DN'):
+                a_n, a_s = new.before(date, d)
+                b_n, b_s = ref.before(date, d)
+                self.assertEqual(list(a_n), sorted(b_n))
+                self.assertEqual(list(a_s), sorted(b_s))
+                self.assertEqual(len(a_n), len(b_n))
+                self.assertEqual(len(a_s), len(b_s))
 
 
 if __name__ == '__main__':
