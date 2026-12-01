@@ -23,7 +23,7 @@ cd ..\..
 .\.venv\Scripts\python.exe lab\gap_bars_verify.py godiff
 ```
 
-## 2026-11-30 结果
+## 2026-11-30 结果（勘误同步前）
 
 | 标的 | bar | small 差异根 | big | rel | 字段 |
 |---|---|---|---|---|---|
@@ -35,3 +35,13 @@ cd ..\..
 | 合计 | 23,881 | 227（0.95%） | 0 | 0 | — |
 
 原因：arc-pinbar `internal/malf/core.go` L183 无条件 `state.hl++`，未同步 MALF 2026-11-28 勘误（严格突破守护点才 +1）。详见 `docs/07-证据/11-AQ11停牌缺口影响面-2026-11-30.md` §9。
+
+## 2026-12-01 结果（core.go 勘误同步后，T-59）
+
+用户授权后 arc-pinbar `core.go` 已同步勘误（抬点/`hl+1`/事件仅在严格越过时发生）。同 harness 重跑：
+
+| 标的 | bar | small | big | rel |
+|---|---|---|---|---|
+| 五只合计 | 23,881 | **0** | **0** | **0** |
+
+**Go/Python 结构字段逐日一致（ALL GREEN）**。本次只覆盖 `malf/core.go` 进 `malf/`（未拷工作区带未提交改动的 `levels.go`，godiff 编译不依赖它）。
