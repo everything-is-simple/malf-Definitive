@@ -203,5 +203,104 @@ class TestServiceValidationAndIO(unittest.TestCase):
                 write_wave_positions([big, small], ordered_path, ordered=True)
 
 
+class TestTightenedValidation(unittest.TestCase):
+    """A2 regression: validator must reject the four dirty-record classes."""
+
+    def setUp(self):
+        self.valid = build_wave_positions(
+            SYMBOL, [("2026-01-01", 10, 10.2, 9.8, 10),
+                     ("2026-01-02", 10, 10.1, 9.9, 10)],
+            source_run_id=SOURCE_RUN, run_id=RUN)[0]
+
+    def test_valid_record_passes(self):
+        self.assertTrue(validate_wave_position(self.valid))
+
+    def test_rejects_unregistered_core_version(self):
+        with self.assertRaises(ValueError):
+            validate_wave_position(dict(self.valid, core_rule_version="not-registered"))
+
+    def test_rejects_negative_counts(self):
+        for field in ("new_count", "no_new_span", "wave_age", "hl_count",
+                      "consolidation_span", "void_count", "transition_span"):
+            with self.assertRaises(ValueError):
+                validate_wave_position(dict(self.valid, **{field: -1}))
+
+    def test_rejects_alive_without_direction_or_wave(self):
+        with self.assertRaises(ValueError):
+            validate_wave_position(dict(self.valid, system_state="up_alive",
+                                        direction=None, wave_id=None))
+
+    def test_rejects_non_iso_bar_dt(self):
+        with self.assertRaises(ValueError):
+            validate_wave_position(dict(self.valid, bar_dt="not-a-date"))
+        with self.assertRaises(ValueError):
+            validate_wave_position(dict(self.valid, bar_dt=""))
+
+    def test_accepts_synthetic_fixture_bar_dt(self):
+        self.assertTrue(validate_wave_position(dict(self.valid, bar_dt="2026-004")))
+        self.assertTrue(validate_wave_position(dict(self.valid, bar_dt="d07")))
+
+
+class TestBigDeathGapTransition(unittest.TestCase):
+    """A1 regression: after the first big wave, a dead big layer must report
+    transition (with old-wave info) until rebirth — never uninitialized."""
+
+    def test_no_uninitialized_after_first_big_wave_and_gap_carries_old_info(self):
+        records = build_wave_positions(
+            SYMBOL, walk(seed=9, n=500), source_run_id=SOURCE_RUN, run_id=RUN)
+        big = [r for r in records if r["layer"] == "big"]
+        seen_wave = False
+        gap_records = []
+        for record in big:
+            if record["system_state"] == "uninitialized":
+                self.assertFalse(seen_wave, "uninitialized reappears after first big wave")
+            else:
+                seen_wave = True
+                if record["system_state"] == "transition":
+                    gap_records.append(record)
+        self.assertTrue(gap_records, "expected at least one big death-gap in 500 bars")
+        for record in gap_records:
+            self.assertEqual(record["direction"], record["old_direction"])
+            self.assertIsNotNone(record["old_wave_id"])
+            self.assertIsNotNone(record["break_dt"])
+            self.assertIsNotNone(record["broken_guard_pivot_id"])
+            self.assertIsNone(record["wave_core_state"])
+
+
+class TestRunMetadataStreamingMinMax(unittest.TestCase):
+    """B4/B5 regression: first/last_bar_dt must be the global min/max even when
+    the input rows are not globally sorted by date, and symbol blocks may appear
+    in any file order (runner emits them sorted)."""
+
+    def test_unsorted_dates_and_symbol_block_order(self):
+        root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        import subprocess
+        with tempfile.TemporaryDirectory() as directory:
+            input_path = os.path.join(directory, "in.csv")
+            with open(input_path, "w", encoding="utf-8", newline="") as stream:
+                stream.write("symbol,date,open,high,low,close\n")
+                stream.write("B,2024-01-02,10,11,9,10\n")
+                stream.write("B,2026-01-02,10,11,9,10\n")
+                stream.write("A,2020-01-02,10,11,9,10\n")
+                stream.write("A,2025-01-02,10,11,9,10\n")
+            output_dir = os.path.join(directory, "run")
+            subprocess.run(
+                [sys.executable, os.path.join(root, "lab", "build_service_history.py"),
+                 input_path, output_dir, "--source-run-id", SOURCE_RUN, "--run-id", RUN],
+                check=True, capture_output=True)
+            with open(os.path.join(output_dir, "run_metadata.json"), encoding="utf-8") as stream:
+                metadata = json.load(stream)
+            self.assertEqual(metadata["first_bar_dt"], "2020-01-02")
+            self.assertEqual(metadata["last_bar_dt"], "2026-01-02")
+            self.assertEqual(metadata["symbol_count"], 2)
+            with open(os.path.join(output_dir, "wave_positions.jsonl"), encoding="utf-8") as stream:
+                symbols = []
+                for line in stream:
+                    symbol = json.loads(line)["symbol"]
+                    if not symbols or symbols[-1] != symbol:
+                        symbols.append(symbol)
+            self.assertEqual(symbols, ["A", "B"])
+
+
 if __name__ == "__main__":
     unittest.main()

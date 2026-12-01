@@ -9,6 +9,7 @@ single-symbol input.
 from collections.abc import Mapping
 from json import dump
 from types import MappingProxyType
+import re
 
 from malf.core import (
     _px,
@@ -30,6 +31,10 @@ PRICE_COMPARE_POLICY = "hfq_x100_halfup_v1"
 DEFAULT_SAMPLE_VERSION = "input-defined-v1"
 SERVICE_VERSION = "malf-service-v1.0"
 SCHEMA_VERSION = "wave-position-v1.0"
+
+# bar_dt 合法格式：真实数据为 ISO 日期；合成测试夹具另用两种确定性标签
+#（YYYY-NNN 随机游走、golden fixture 的 dNN）。显式枚举，垃圾字符串一律拒。
+_BAR_DT_RE = re.compile(r"^(\d{4}-\d{2}-\d{2}|\d{4}-\d{3}|d\d+)$")
 
 VERSION_METADATA = MappingProxyType({
     "core_rule_version": CORE_RULE_VERSION,
@@ -490,22 +495,19 @@ def validate_wave_position(record):
         if record["wave_id"] is None:
             raise ValueError("alive system_state requires wave_id")
 
-    # (3) bar_dt must be non-empty string (relaxed: allow test fixture format YYYY-NNN)
+    # (3) bar_dt must be ISO calendar date or the YYYY-NNN synthetic-fixture format
     bar_dt = record["bar_dt"]
-    if bar_dt is None or not isinstance(bar_dt, str) or not bar_dt.strip():
-        raise ValueError("bar_dt is required and must be non-empty string")
+    if (bar_dt is None or not isinstance(bar_dt, str)
+            or not _BAR_DT_RE.match(bar_dt)):
+        raise ValueError("bar_dt must be YYYY-MM-DD (or synthetic fixture label)")
 
-    # (4) registered version check (authority §4.2.10)
-    registered = {
-        "core_rule_version": "malf-core-v3.1",
-        "lifespan_rule_version": "malf-lifespan-v3.1",
-        "pivot_detection_rule_version": "fractal_k2_v1.0",
-        "core_event_ordering_version": "core-event-order-v1",
-        "price_compare_policy": "hfq_x100_halfup_v1",
-        "service_version": "malf-service-v1.0",
-        "schema_version": "wave-position-v1.0",
-    }
-    for key, expected in registered.items():
+    # (4) registered version check (authority §4.2.10); single source = module
+    # constants above (VERSION_METADATA), so a version bump cannot leave the
+    # validator stale.
+    for key in ("core_rule_version", "lifespan_rule_version",
+                "pivot_detection_rule_version", "core_event_ordering_version",
+                "price_compare_policy", "service_version", "schema_version"):
+        expected = VERSION_METADATA[key]
         actual = record.get(key)
         if actual != expected:
             raise ValueError("%s must be '%s' (got '%s')" % (key, expected, actual))

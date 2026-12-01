@@ -1,13 +1,16 @@
 # -*- coding: utf-8 -*-
-"""Stream the sorted all-history OHLC input through the one-symbol Service API.
+"""Stream the grouped all-history OHLC input through the one-symbol Service API.
 
 Usage:
     python lab/build_service_history.py data/raw/history/bars_all_history.csv \
         data/processed/o7_service_full_20261201 --source-run-id c27-bars-20261127 \
         --run-id o7-service-full-20261201
 
-Input must be sorted by symbol, then date.  Only one symbol's bars and
-WavePosition records are held at a time.
+Input must be grouped by symbol (one contiguous block per symbol, dates
+ascending inside each block).  Symbol blocks may appear in any file order;
+they are emitted in sorted-symbol order so the writer can enforce the
+ordered-stream contract.  Only one symbol's bars and WavePosition records
+are held at a time.
 """
 import argparse
 import csv
@@ -20,31 +23,52 @@ sys.path.insert(0, ROOT)
 from malf.service import build_wave_positions, write_run_metadata, write_wave_positions
 
 
+def group_spans(path):
+    """One (symbol, byte_start, byte_end) span per contiguous symbol block."""
+    spans = []
+    prev = None
+    start = None
+    with open(path, "rb") as stream:
+        stream.readline()
+        offset = stream.tell()
+        while True:
+            line = stream.readline()
+            if not line:
+                break
+            symbol = line.split(b",", 1)[0].decode("utf-8")
+            if prev is None:
+                start = offset
+                prev = symbol
+            elif symbol != prev:
+                spans.append((prev, start, offset))
+                start = offset
+                prev = symbol
+            offset = stream.tell()
+    if prev is not None:
+        spans.append((prev, start, offset))
+    return spans
+
+
+def iter_group_bars(path, span):
+    """Yield (date, open, high, low, close) rows of one symbol block."""
+    _, start, end = span
+    with open(path, "rb") as stream:
+        stream.seek(start)
+        while stream.tell() < end:
+            line = stream.readline()
+            if not line:
+                break
+            fields = line.decode("utf-8").rstrip("\r\n").split(",")
+            yield (fields[1], float(fields[2]), float(fields[3]),
+                   float(fields[4]), float(fields[5]))
+
+
 def iter_symbol_records(input_path, source_run_id, run_id, stats):
-    current_symbol = None
-    bars = []
-    previous_symbol = None
-    with open(input_path, encoding="utf-8", newline="") as stream:
-        for row in csv.DictReader(stream):
-            symbol = row["symbol"]
-            if current_symbol is not None and symbol != current_symbol:
-                if symbol <= current_symbol:
-                    raise ValueError("input must be strictly grouped by sorted symbol")
-                records = build_wave_positions(
-                    current_symbol, bars, source_run_id=source_run_id, run_id=run_id)
-                stats["symbol_count"] += 1
-                stats["record_count"] += len(records)
-                if stats["symbol_count"] % 100 == 0:
-                    print("symbols=%d records=%d" %
-                          (stats["symbol_count"], stats["record_count"]), flush=True)
-                yield from records
-                bars = []
-            if symbol != current_symbol and previous_symbol is not None and symbol <= previous_symbol:
-                raise ValueError("input symbols are not sorted")
-            current_symbol = symbol
-            previous_symbol = symbol
-            date = row["date"]
-            # B4: streaming min/max for first/last_bar_dt (robust to unsorted input)
+    for span in sorted(group_spans(input_path)):
+        symbol = span[0]
+        bars = list(iter_group_bars(input_path, span))
+        for bar in bars:
+            date = bar[0]
             if stats["first_bar_dt"] is None:
                 stats["first_bar_dt"] = date
             else:
@@ -53,13 +77,13 @@ def iter_symbol_records(input_path, source_run_id, run_id, stats):
                 stats["last_bar_dt"] = date
             else:
                 stats["last_bar_dt"] = max(stats["last_bar_dt"], date)
-            bars.append((date, float(row["open"]), float(row["high"]),
-                         float(row["low"]), float(row["close"])))
-    if current_symbol is not None:
         records = build_wave_positions(
-            current_symbol, bars, source_run_id=source_run_id, run_id=run_id)
+            symbol, bars, source_run_id=source_run_id, run_id=run_id)
         stats["symbol_count"] += 1
         stats["record_count"] += len(records)
+        if stats["symbol_count"] % 100 == 0:
+            print("symbols=%d records=%d" %
+                  (stats["symbol_count"], stats["record_count"]), flush=True)
         yield from records
 
 
