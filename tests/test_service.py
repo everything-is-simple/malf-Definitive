@@ -9,6 +9,7 @@ import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
+from malf.core import _px, small_waves
 from malf.service import (
     CANDIDATE_FIELDS,
     SERVICE_VERSION,
@@ -20,6 +21,7 @@ from malf.service import (
     validate_wave_positions,
     write_run_metadata,
     write_wave_positions,
+    _normalize_bars,
 )
 from tests.test_engine import TestGoldenSnapshot
 
@@ -398,7 +400,14 @@ class TestSchemaV11(unittest.TestCase):
             moves = [m for m in w["moves"] if m["i"] <= i]
             if moves:
                 m = moves[-1]
-                want = (_big_pivot(L if up else H, m["top"][0], m["i"], up), m["g"])
+                # Step 16（2026-12-02）改独立算法：守护点 = 两顶之间最低低点 / 最高高点，
+                # 且该根价格必须等于换位记录的 g。原写法导入实现的 _big_pivot 同参调用，
+                # 自己比自己，漏掉了"取最大 / 最小写反"的 bug。
+                seg = L if up else H
+                window = list(range(m["top"][0], m["i"] + 1))
+                want_i = (min if up else max)(window, key=lambda x: (seg[x], x))
+                want = (want_i, m["g"])
+                self.assertEqual(seg[want_i], m["g"], (i,))
             else:
                 first = born[w["b"]]
                 want = (first, (L if up else H)[first])
@@ -551,3 +560,242 @@ class TestRankInjection(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestStep14ValidatorClosure(unittest.TestCase):
+    """Step 14 R1（2026-12-02）：校验器从 42 键补到 57 键。
+    此前 symbol / 过渡追溯 / 出生标识 / 两层审计 / gap_bars 共 15 键不查类型，脏值可过。"""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.records = build_wave_positions(
+            SYMBOL, walk(seed=2, n=300), source_run_id=SOURCE_RUN, run_id=RUN)
+        cls.alive = next(r for r in cls.records if r["system_state"] == "up_alive")
+        cls.transition = next(r for r in cls.records
+                              if r["system_state"] == "transition" and r["layer"] == "small")
+
+    def _rejects(self, **changes):
+        with self.assertRaises(ValueError):
+            validate_wave_position(dict(self.transition, **changes))
+
+    def test_random_walk_records_pass_tightened_validator(self):
+        for seed in (1, 2, 3):
+            records = build_wave_positions(
+                SYMBOL, walk(seed=seed, n=300), source_run_id=SOURCE_RUN, run_id=RUN)
+            self.assertEqual(len(records), 600)
+            self.assertTrue(validate_wave_positions(records))
+
+    def test_rejects_dirty_types_on_previously_unchecked_keys(self):
+        for change in (dict(symbol=""), dict(symbol=None), dict(symbol=1),
+                       dict(old_wave_id=123), dict(old_direction="XX"), dict(old_direction="up"),
+                       dict(break_dt="not-a-date"), dict(broken_guard_pivot_id=7),
+                       dict(broken_guard_price=-5), dict(broken_guard_price=1.5),
+                       dict(broken_guard_price="4865"),
+                       dict(old_final_progress_extreme_price=-1),
+                       dict(old_final_progress_extreme_price=2.5),
+                       dict(transition_boundary_high="abc"), dict(transition_boundary_low=None),
+                       dict(birth_bar_id=1), dict(confirmed_wave_id=1),
+                       dict(small_below_big_high="garbage"), dict(small_below_big_high=0),
+                       dict(gap_bars="x"), dict(gap_bars=-1), dict(gap_bars=True),
+                       dict(ambiguous_intraday_event=3), dict(ambiguous_intraday_event="False"),
+                       dict(up_candidate_guard_pivot_id=1, candidate_count=1,
+                            up_candidate_pivot_price=1, up_candidate_gate_price=2,
+                            up_candidate_void_count=0)):
+            self._rejects(**change)
+
+    def test_accepts_valid_optional_values(self):
+        self.assertTrue(validate_wave_position(dict(self.transition, gap_bars=0)))
+        self.assertTrue(validate_wave_position(dict(self.transition, gap_bars=12)))
+        self.assertTrue(validate_wave_position(dict(self.transition, break_dt="2026-123")))
+        self.assertTrue(validate_wave_position(self.alive))
+
+    def test_rejects_broken_group_and_boundaries(self):
+        self._rejects(broken_guard_price=None)
+        self._rejects(old_final_progress_extreme_pivot_id=None)
+        self._rejects(transition_boundary_high=self.transition["transition_boundary_low"])
+        self._rejects(transition_boundary_high=None, transition_boundary_low=None)
+
+    def test_rejects_partial_old_wave_trio(self):
+        self._rejects(old_wave_id=None)
+        self._rejects(old_direction=None)
+        self._rejects(break_dt=None)
+
+    def test_rejects_birth_pair_mismatch(self):
+        # 过渡记录本无出生对；单给一个必须拒
+        self._rejects(birth_bar_id="x")
+        self._rejects(confirmed_wave_id="x")
+        birth = next(r for r in self.records if r["birth_bar_id"] is not None)
+        self.assertTrue(validate_wave_position(birth))
+        with self.assertRaises(ValueError):
+            validate_wave_position(dict(birth, confirmed_wave_id="other"))
+        with self.assertRaises(ValueError):
+            validate_wave_position(dict(birth, birth_bar_id=None))
+
+    def test_transition_direction_is_old_direction(self):
+        self.assertEqual(self.transition["direction"], self.transition["old_direction"])
+        self._rejects(direction="DN" if self.transition["direction"] == "UP" else "UP")
+
+    def test_alive_record_must_not_carry_transition_trace(self):
+        for change in (dict(broken_guard_pivot_id="x", broken_guard_price=1),
+                       dict(transition_boundary_high=1, transition_boundary_low=1),
+                       dict(old_final_progress_extreme_pivot_id="x",
+                            old_final_progress_extreme_price=1)):
+            with self.assertRaises(ValueError):
+                validate_wave_position(dict(self.alive, **change))
+
+    def test_small_below_big_high_only_with_same_relation(self):
+        same = [r for r in self.records if r["layer_relation"] == "same"]
+        other = [r for r in self.records if r["layer_relation"] != "same"]
+        self.assertTrue(same and other)
+        for r in same:
+            self.assertIsInstance(r["small_below_big_high"], bool)
+        for r in other:
+            self.assertIsNone(r["small_below_big_high"])
+            with self.assertRaises(ValueError):
+                validate_wave_position(dict(r, small_below_big_high=True))
+        with self.assertRaises(ValueError):
+            validate_wave_position(dict(same[0], small_below_big_high=None))
+
+
+class TestStep16FieldCoverage(unittest.TestCase):
+    """Step 16（2026-12-02）：此前只被构造、未被断言取值的字段，逐项对照价格与 Core 账本。"""
+
+    SEED, N = 3, 900
+
+    @classmethod
+    def setUpClass(cls):
+        cls.bars = walk(seed=cls.SEED, n=cls.N)
+        cls.H = [_px(h) for h in (b[2] for b in cls.bars)]
+        cls.L = [_px(l) for l in (b[3] for b in cls.bars)]
+        cls.records = build_wave_positions(SYMBOL, cls.bars, source_run_id=SOURCE_RUN, run_id=RUN)
+        cls.by = {(r["layer"], r["bar_dt"]): r for r in cls.records}
+
+    def test_timeframe_locked_to_d1_and_symbol_consistent(self):
+        with self.assertRaises(ValueError):
+            build_wave_positions(SYMBOL, self.bars, source_run_id=SOURCE_RUN, run_id=RUN,
+                                 timeframe="W1")
+        with self.assertRaises(ValueError):
+            build_wave_positions("", self.bars, source_run_id=SOURCE_RUN, run_id=RUN)
+        mixed = [dict(bar_dt=b[0], symbol=SYMBOL, open=b[1], high=b[2], low=b[3], close=b[4])
+                 for b in self.bars]
+        mixed[5]["symbol"] = "000001"
+        with self.assertRaises(ValueError):
+            build_wave_positions(SYMBOL, mixed, source_run_id=SOURCE_RUN, run_id=RUN)
+        for r in self.records:
+            self.assertEqual((r["symbol"], r["timeframe"]), (SYMBOL, "D1"))
+
+    def test_every_version_key_is_locked_to_module_registry(self):
+        from malf.service import VERSION_METADATA
+        for key, value in VERSION_METADATA.items():
+            self.assertTrue(all(r[key] == value for r in self.records), key)
+            if key == "sample_version":
+                # sample_version 由调用方定义（非空即可），不锁模块常量
+                self.assertTrue(validate_wave_position(dict(self.records[0], sample_version="custom-1")))
+                with self.assertRaises(ValueError):
+                    validate_wave_position(dict(self.records[0], sample_version=""))
+                continue
+            with self.assertRaises(ValueError):
+                validate_wave_position(dict(self.records[0], **{key: value + "-x"}))
+
+    def test_candidate_prices_match_price_at_pivot_and_gate(self):
+        checked = {"up": 0, "down": 0}
+        for r in self.records:
+            if r["layer"] != "small":
+                continue
+            i = int(r["bar_dt"][5:]) - 1
+            up_id = r["up_candidate_guard_pivot_id"]
+            if up_id is not None:
+                low_i = int(up_id.rsplit(":", 1)[-1])
+                self.assertEqual(r["up_candidate_pivot_price"], self.L[low_i], (i,))
+                self.assertEqual(r["up_candidate_gate_price"], max(self.H[low_i:i + 1]), (i,))
+                self.assertGreater(r["up_candidate_gate_price"], r["up_candidate_pivot_price"])
+                self.assertIsInstance(r["up_candidate_void_count"], int)
+                checked["up"] += 1
+            dn_id = r["down_candidate_guard_pivot_id"]
+            if dn_id is not None:
+                high_i = int(dn_id.rsplit(":", 1)[-1])
+                self.assertEqual(r["down_candidate_pivot_price"], self.H[high_i], (i,))
+                self.assertEqual(r["down_candidate_gate_price"], min(self.L[high_i:i + 1]), (i,))
+                self.assertLess(r["down_candidate_gate_price"], r["down_candidate_pivot_price"])
+                self.assertIsInstance(r["down_candidate_void_count"], int)
+                checked["down"] += 1
+        self.assertGreater(checked["up"], 0)
+        self.assertGreater(checked["down"], 0)
+
+    def test_small_active_guard_and_extreme_match_prices(self):
+        checked = 0
+        for r in self.records:
+            if r["layer"] != "small" or r["system_state"] not in ("up_alive", "down_alive"):
+                continue
+            i = int(r["bar_dt"][5:]) - 1
+            birth = int(r["wave_id"].rsplit(":", 1)[-1])
+            guard_i = int(r["active_guard_pivot_id"].rsplit(":", 1)[-1])
+            ext_i = int(r["progress_extreme_pivot_id"].rsplit(":", 1)[-1])
+            self.assertEqual(r["active_guard_price"], self.L[guard_i] if r["direction"] == "UP"
+                             else self.H[guard_i], (i,))
+            self.assertEqual(r["progress_extreme_price"],
+                             max(self.H[birth:i + 1]) if r["direction"] == "UP"
+                             else min(self.L[birth:i + 1]), (i,))
+            self.assertEqual(ext_i, (max(range(birth, i + 1), key=lambda x: self.H[x])
+                                 if r["direction"] == "UP"
+                                 else min(range(birth, i + 1), key=lambda x: self.L[x])), (i,))
+            self.assertTrue(0 <= guard_i <= i)  # 守护点可早于出生根（盘整低点在前）
+            checked += 1
+        self.assertGreater(checked, 100)
+
+    def test_transition_boundaries_equal_max_min_of_lines(self):
+        for r in self.records:
+            if r["system_state"] != "transition":
+                continue
+            lines = (r["broken_guard_price"], r["old_final_progress_extreme_price"])
+            self.assertEqual(r["transition_boundary_high"], max(lines))
+            self.assertEqual(r["transition_boundary_low"], min(lines))
+            guard_i = int(r["broken_guard_pivot_id"].rsplit(":", 1)[-1])
+            self.assertEqual(r["broken_guard_price"],
+                             self.L[guard_i] if r["direction"] == "UP" else self.H[guard_i])
+
+    def test_transition_span_counts_bars_since_break(self):
+        for r in self.records:
+            if r["system_state"] != "transition" or r["break_dt"] is None:
+                continue
+            i = int(r["bar_dt"][5:]) - 1
+            d = int(r["break_dt"][5:]) - 1
+            self.assertEqual(r["transition_span"], i - d, (r["layer"], i))
+            self.assertGreaterEqual(r["transition_span"], 0)
+
+    def test_alive_counts_equal_core_snapshots(self):
+        from malf.core import big_run, big_snaps, small_run
+        rows = _normalize_bars(SYMBOL, self.bars, "D1")
+        dates = [row[0] for row in rows]
+        _, small_snaps = small_run(rows)
+        bigs, alive = big_run(self.H, self.L, small_waves(small_run(rows)[0]))
+        big_snaps_list = big_snaps(self.H, self.L, bigs, alive)
+        for layer, snaps in (("small", small_snaps), ("big", big_snaps_list)):
+            for i, snap in enumerate(snaps):
+                r = self.by[(layer, dates[i])]
+                if snap is None:
+                    self.assertNotIn(r["system_state"], ("up_alive", "down_alive"), (layer, i))
+                    continue
+                for field, key in (("new_count", "n"), ("no_new_span", "no_new_span"),
+                                   ("wave_age", "wave_age"), ("hl_count", "hl_count"),
+                                   ("phase", "phase")):
+                    self.assertEqual(r[field], snap[key], (layer, i, field))
+                self.assertEqual(r["direction"], snap["dir"])
+
+    def test_ambiguous_intraday_event_matches_core_dead_events(self):
+        """P26：同根推进 + 击穿并存时置真。死亡根取值对照 Core 账本；
+        过渡期其它根两层写法不一致（小层带标志、大层 False）——R8 待裁决，这里只断言类型。"""
+        from malf.core import small_run
+        rows = _normalize_bars(SYMBOL, self.bars, "D1")
+        events, _ = small_run(rows)
+        true_bars = {e["i"] for e in events if e["kind"] == "dead" and e["ambig"]}
+        self.assertTrue(true_bars, "expected at least one ambiguous death in 900 bars")
+        for r in self.records:
+            i = int(r["bar_dt"][5:]) - 1
+            on_death = r["system_state"] == "transition" and r["break_dt"] == r["bar_dt"]
+            if on_death:
+                self.assertEqual(r["ambiguous_intraday_event"], i in true_bars, (r["layer"], i))
+            elif r["system_state"] == "transition":
+                self.assertIsInstance(r["ambiguous_intraday_event"], bool, (r["layer"], i))
+            else:
+                self.assertIsNone(r["ambiguous_intraday_event"], (r["layer"], i))

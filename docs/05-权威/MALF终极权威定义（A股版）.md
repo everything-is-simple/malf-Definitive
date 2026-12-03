@@ -630,7 +630,7 @@ flowchart TD
 | `system_state`, `wave_core_state`, `direction`, `old_wave_id`, `old_direction`, `break_dt` | 已交付；过渡记录保留旧方向，过渡态 `wave_core_state` 为 null |
 | `broken_guard_pivot_id` / `broken_guard_price`, `old_final_progress_extreme_pivot_id` / `_price`, `transition_boundary_high` / `_low` | 已交付于已终止小/大层与过渡记录；大层守护枢轴 2026-12-01 改按换位记录取当根值（A3） |
 | `active_guard_pivot_id`, `active_guard_price`, `progress_extreme_pivot_id`, `progress_extreme_price` | 已交付于活波段记录（两层）；非活记录为 null（B1，2026-12-01） |
-| `candidate_count`, `up_candidate_*`（4）, `down_candidate_*`（4） | 已交付；双候选各发各的，大小两层同根原样一致，只出现在非活记录（B3，2026-12-01）；v1.0 的 `active_candidate_guard_pivot_id` / `active_candidate_direction` 已废止 |
+| `candidate_count`, `up_candidate_*`（4）, `down_candidate_*`（4） | 已交付；双候选各发各的，只出现在该层非活记录（B3，2026-12-01）；**大层非活时与小层同根原样一致；大层活着而小层非活时，小层照发、大层为 0**（2026-12-02 签署补句）；v1.0 的 `active_candidate_guard_pivot_id` / `active_candidate_direction` 已废止 |
 | `birth_bar_id`, `confirmed_wave_id`, `birth_type`, `consolidation_span`, `void_count`, `transition_span` | 已交付于可归因的出生记录；大层倒算继承受 P28 `since` 时点控制 |
 | `new_count`, `no_new_span`, `wave_age`, `hl_count`, `phase` | 已交付；沿用 Core 快照值 |
 | `update_rank`, `stagnation_rank` | 已交付（2026-12-01）：调用方提供全市场已死波段分位池时按 4.3.3 填充（同级别、同方向、死亡日 ≤ 当日，池 < 30 为 null）；不提供时为 null。池含标的自身已死波段（现行口径） |

@@ -91,8 +91,16 @@ CANDIDATE_PREFIXES = ("up", "down")
 CANDIDATE_FIELDS = ("guard_pivot_id", "pivot_price", "gate_price", "void_count")
 PRICE_FIELDS = ("active_guard_price", "progress_extreme_price",
                 "up_candidate_pivot_price", "up_candidate_gate_price",
-                "down_candidate_pivot_price", "down_candidate_gate_price")
+                "down_candidate_pivot_price", "down_candidate_gate_price",
+                # Step 14 R1（2026-12-02）：过渡追溯四个价格此前不在校验范围
+                "broken_guard_price", "old_final_progress_extreme_price",
+                "transition_boundary_high", "transition_boundary_low")
 RANK_FIELDS = ("update_rank", "stagnation_rank")
+# Step 14 R1（2026-12-02）：确定性标识字段，str 或 null
+ID_FIELDS = ("wave_id", "old_wave_id", "broken_guard_pivot_id",
+             "old_final_progress_extreme_pivot_id",
+             "active_guard_pivot_id", "progress_extreme_pivot_id",
+             "birth_bar_id", "confirmed_wave_id")
 
 
 def _require_run_id(value, name):
@@ -291,7 +299,9 @@ def _big_guard_index(wave, i, H, L, born_zone0=None):
     moves = [m for m in wave["moves"] if m["i"] <= i]
     if moves:
         move = moves[-1]
-        return _big_pivot(P, move["top"][0], move["i"], up), move["g"]
+        # Step 16（2026-12-02）修正：守护枢轴 = 区间最低低点（上涨）/ 最高高点（下跌），
+        # 此前误传 up，取成了区间内最高的低点 / 最低的高点——价格对、位置错。
+        return _big_pivot(P, move["top"][0], move["i"], not up), move["g"]
     first = wave["b"] if born_zone0 is None else born_zone0.get(wave["b"], wave["b"])
     return first, P[first]
 
@@ -316,7 +326,7 @@ def _big_series(waves, H, L, n, born_zone0):
                 ext_i = i
             while mi < len(moves) and moves[mi]["i"] <= i:
                 move = moves[mi]
-                guard = (_big_pivot(P, move["top"][0], move["i"], up), move["g"])
+                guard = (_big_pivot(P, move["top"][0], move["i"], not up), move["g"])  # Step 16 修正，见 _big_guard_index
                 mi += 1
             if i >= start:
                 guard_series[i] = guard
@@ -614,6 +624,33 @@ def validate_wave_position(record):
             raise ValueError("%s must be '%s' (got '%s')" % (key, expected, actual))
 
     # v1.1 contract: candidates / active guard / progress extreme / rank
+    # Step 14 R1（2026-12-02）：此前 15 键不查类型/枚举，脏值可过；以下补齐，不改 schema。
+    for field in ID_FIELDS:
+        value = record[field]
+        if value is not None and not isinstance(value, str):
+            raise ValueError("%s must be string or null" % field)
+    symbol = record["symbol"]
+    if not isinstance(symbol, str) or not symbol.strip():
+        raise ValueError("symbol must be a non-empty string")
+    if record["old_direction"] is not None and record["old_direction"] not in DIRECTIONS:
+        raise ValueError("invalid old_direction")
+    break_dt = record["break_dt"]
+    if break_dt is not None and (not isinstance(break_dt, str) or not _BAR_DT_RE.match(break_dt)):
+        raise ValueError("break_dt must be a date string or null")
+    # small_below_big_high：只在 layer_relation == "same" 时有值（malf/core.py layer_relation）
+    below = record["small_below_big_high"]
+    if record["layer_relation"] == "same":
+        if not isinstance(below, bool):
+            raise ValueError("small_below_big_high must be boolean when layer_relation is same")
+    elif below is not None:
+        raise ValueError("small_below_big_high is only for layer_relation same")
+    gap = record["gap_bars"]
+    if gap is not None and (not isinstance(gap, int) or isinstance(gap, bool) or gap < 0):
+        raise ValueError("gap_bars must be non-negative integer or null")
+    ambig = record["ambiguous_intraday_event"]
+    if ambig is not None and not isinstance(ambig, bool):
+        raise ValueError("ambiguous_intraday_event must be boolean or null")
+
     count = record["candidate_count"]
     if not isinstance(count, int) or isinstance(count, bool) or count not in (0, 1, 2):
         raise ValueError("candidate_count must be 0, 1 or 2")
@@ -651,6 +688,51 @@ def validate_wave_position(record):
         if value is not None and (not isinstance(value, (int, float)) or isinstance(value, bool)
                                   or not 0 <= value <= 1):
             raise ValueError("%s must be a number in [0, 1] or null" % field)
+    # Step 14 R1：候选守护枢轴也是标识字段
+    for prefix in CANDIDATE_PREFIXES:
+        value = record[prefix + "_candidate_guard_pivot_id"]
+        if value is not None and not isinstance(value, str):
+            raise ValueError("%s_candidate_guard_pivot_id must be string or null" % prefix)
+    # Step 14 R1：过渡追溯成组一致性
+    # (a) 守护点 / 进度极值：标识与价格同有同无
+    for id_field, price_field in (("broken_guard_pivot_id", "broken_guard_price"),
+                                  ("old_final_progress_extreme_pivot_id",
+                                   "old_final_progress_extreme_price")):
+        if (record[id_field] is None) != (record[price_field] is None):
+            raise ValueError("%s and %s must be both present or both null"
+                             % (id_field, price_field))
+    # (b) 过渡区上下边界 = 两条线的较大 / 较小；两条线同有同无、与边界同有同无
+    lines = (record["broken_guard_price"], record["old_final_progress_extreme_price"])
+    hi = record["transition_boundary_high"]
+    lo = record["transition_boundary_low"]
+    if any(v is not None for v in lines):
+        if hi is None or lo is None or any(v is None for v in lines):
+            raise ValueError("transition boundaries require both lines")
+        if hi != max(lines) or lo != min(lines):
+            raise ValueError("transition boundaries must equal max/min of the two lines")
+    elif hi is not None or lo is not None:
+        raise ValueError("transition boundaries without the two lines")
+    # (c) 旧波段三元组同有同无
+    trio = (record["old_wave_id"], record["old_direction"], record["break_dt"])
+    if any(v is not None for v in trio) and not all(v is not None for v in trio):
+        raise ValueError("old_wave_id, old_direction and break_dt must be present together")
+    # (d) 出生根：birth_bar_id 与 confirmed_wave_id 同有同无，且后者 = wave_id
+    if (record["birth_bar_id"] is None) != (record["confirmed_wave_id"] is None):
+        raise ValueError("birth_bar_id and confirmed_wave_id must be both present or both null")
+    if record["confirmed_wave_id"] is not None and record["confirmed_wave_id"] != record["wave_id"]:
+        raise ValueError("confirmed_wave_id must equal wave_id")
+    if record["system_state"] == "transition":
+        if record["broken_guard_pivot_id"] is None or record["old_wave_id"] is None:
+            raise ValueError("transition record requires broken guard and old wave")
+        if record["direction"] != record["old_direction"]:
+            raise ValueError("transition direction must be the old wave direction (L-T5)")
+    if record["system_state"] in ("up_alive", "down_alive"):
+        for field in ("broken_guard_pivot_id", "broken_guard_price",
+                      "old_final_progress_extreme_pivot_id",
+                      "old_final_progress_extreme_price",
+                      "transition_boundary_high", "transition_boundary_low"):
+            if record[field] is not None:
+                raise ValueError("alive record must not carry transition trace: %s" % field)
     return True
 
 
