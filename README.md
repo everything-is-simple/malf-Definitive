@@ -2,7 +2,9 @@
 
 一个人的研究台。只做三件事：把 MALF 规则想清楚 → 在真实 A 股日线上跑出证据 → 签署后再写实现。
 
-当前稿：[docs/MALF终极权威定义（A股版）.md](docs/MALF终极权威定义（A股版）.md)（**v3.1，2026-11-26 签署，MALF 权威定义**；2026-11-27 勘误并补 P28 倒算继承细则，同日补 P29、P30 两层配合；2026-11-27 外审第五轮（Opus）对账，规则不动、文档与测试补齐（C25）；封存 README/版本索引里的"当前权威 v3.0"是历史记录，替代关系见当前稿 §2）
+当前稿：[MALF终极权威定义（A股版）.md](docs/05-权威/MALF终极权威定义（A股版）.md)（**v3.1，2026-11-26 签署，MALF 权威定义**；2026-11-27 勘误并补 P28 倒算继承细则，同日补 P29、P30 两层配合；2026-11-27 外审第五轮（Opus）对账，规则不动、文档与测试补齐（C25）；封存 README/版本索引里的"当前权威 v3.0"是历史记录，替代关系见当前稿 §2）
+
+增强版：[MALF增强版v3.1A股权威定义-2026-12-03.md](docs/05-权威/MALF增强版v3.1A股权威定义-2026-12-03.md)（Opus 风格文字重写，语义与已签 v3.1 逐条一致；两处不一致以已签原件为准；**用户 2026-12-03 签署**，规则只认已签原件。同目录另有 html/pdf/阅读版三份派生物）
 
 ## 一张图
 
@@ -24,8 +26,8 @@ flowchart LR
 | `data/raw/` | 原始行情：`bars.csv`（314 只）、`bars_all.csv`（全 A 股）、`_a_share_10y_*.parquet`（全 A 股 10 年三种复权，hithink 导出底账） | 只进不改 |
 | `data/processed/` | 脚本产物，一次实跑一个文件夹 | 不手改，删了能重跑 |
 | `lab/` | 实验脚本；`figs/` 是看图用的未编号图；`legacy/` 是旧稿 | 一个脚本只做一件事，只用 Python 标准库 |
-| `malf/` | 权威实现（2026-11-26 定义层签完后建）：`core.py` 引擎、`percentile.py` 分位；`python -m malf` 全样本首跑并自核对。2026-11-27 起倒算继承的读数按时点算（P28）；同日起两层按同一根对齐（P30）：快照带守护序列与三态，另报两层关系 | 是 |
-| `tests/` | 测试：引擎 golden、分位契约、P28 倒算继承、P28 截断重放、P30 两层三态与关系、P20 盘整边界（36 例） | 改引擎必须全绿 |
+| `malf/` | 权威实现（2026-11-26 定义层签完后建）：`core.py` 引擎、`percentile.py` 分位、`service.py`（O7 Service scalar schema v1.1，57 键，`wave-position-v1.1` / `malf-service-v1.1`）；`python -m malf` 全样本首跑并自核对。2026-11-27 起倒算继承的读数按时点算（P28）；同日起两层按同一根对齐（P30）：快照带守护序列与三态，另报两层关系 | 是 |
+| `tests/` | 测试：引擎 golden、分位契约、P28 倒算继承、P28 截断重放、P30 两层三态与关系、P20 盘整边界、Service 57 键覆盖与校验器（**94 例**） | 改引擎必须全绿 |
 
 ## 规矩
 
@@ -53,7 +55,13 @@ python lab/whatif_continue_span.py   # 对照：同向重生「接着数」的�
 python lab/review5_check.py data/raw/bars_all.csv   # 外审第五轮对账：盘整低点是不是严格分形（4.2.5）、同根事件可达性（4.2.7）、分板块对照（P7）-> data/processed/review5_check/
 python lab/full_dist_cdf.py                                          # 画图 13（读上面两个文件夹）
 sort -t, -k1,1 -k2,2 data/raw/bars_all.csv | python lab/limit_flat_stat.py   # 一字板与相邻两根最高价相等的数量 -> 文档 5.4
-python -m unittest discover -s tests -v  # 验收测试（引擎 golden + 分位契约 + P28 倒算继承与截断重放、P30 两层三态与关系、P20 盘整边界，36 例）
+python -m unittest discover -s tests -v  # 验收测试（引擎 golden + 分位契约 + P28 倒算继承与截断重放、P30 两层三态与关系、P20 盘整边界、Service 57 键，94 例）
+python lab/build_service_history.py data/raw/bars.csv data/processed/<run> --source-run-id bars-314-20261201 --run-id <run>  # O7 v1.1 Service JSONL（314 只 smoke）
+python lab/validate_v11_full_history.py data/processed/o7_v11_full_history_20261201  # Step 14：全历史 57 键逐条重校验
+head -n 400000 data/processed/o7_v11_full_history_20261201/wave_positions.jsonl > .workbuddy/tmp/sample400k.jsonl
+python lab/step15_impl_check.py .workbuddy/tmp/sample400k.jsonl data/processed/o7_v11_full_history_20261201/step15_sample_check.json  # Step 15：实现语义抽样对照
+python lab/check_big_guard_pivot.py data/raw/bars.csv <wave_positions.jsonl>  # Step 16：大层守护枢轴位置独立核对
+python lab/step16_field_coverage.py .workbuddy/tmp/step16_coverage.md  # Step 16：57 键 → 测试覆盖
 ```
 
 ## 数据来历
