@@ -448,7 +448,8 @@ def _big_record(base, snap, waves, small_trace, small_events, i, dates, symbol, 
             record["transition_boundary_low"] = min(
                 record["old_final_progress_extreme_price"], record["broken_guard_price"])
             record["transition_span"] = i - last_dead["d"]
-            record["ambiguous_intraday_event"] = False
+            # R8（乙）：过渡期全程带旧波死亡根的同根歧义标志，与大层口径一致。
+            record["ambiguous_intraday_event"] = last_dead["d"] in last_dead.get("newbars", [])
     # v1.1（B3 裁决 B）：大层候选 = 小层候选原样（小候选一出生，大波段必在同一根出生）。
     # 调用方传入的是本根的小层 trace 条目（small_trace[i]）。
     _apply_candidates(record, small_trace["candidates"], symbol, timeframe)

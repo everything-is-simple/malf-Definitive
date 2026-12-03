@@ -782,20 +782,39 @@ class TestStep16FieldCoverage(unittest.TestCase):
                     self.assertEqual(r[field], snap[key], (layer, i, field))
                 self.assertEqual(r["direction"], snap["dir"])
 
-    def test_ambiguous_intraday_event_matches_core_dead_events(self):
-        """P26：同根推进 + 击穿并存时置真。死亡根取值对照 Core 账本；
-        过渡期其它根两层写法不一致（小层带标志、大层 False）——R8 待裁决，这里只断言类型。"""
+    def test_ambiguous_intraday_event_transition_period_is_consistent(self):
+        """P26 + R8（乙）：死亡根按同根推进/击穿取值；过渡期全程带旧波死亡根标志。
+        同一 (layer, break_dt) 的过渡记录标志必须一致，大层不再写 False。"""
         from malf.core import small_run
         rows = _normalize_bars(SYMBOL, self.bars, "D1")
         events, _ = small_run(rows)
         true_bars = {e["i"] for e in events if e["kind"] == "dead" and e["ambig"]}
         self.assertTrue(true_bars, "expected at least one ambiguous death in 900 bars")
+        groups = {}
         for r in self.records:
+            if r["system_state"] != "transition":
+                self.assertIsNone(r["ambiguous_intraday_event"], (r["layer"], r["bar_dt"]))
+                continue
             i = int(r["bar_dt"][5:]) - 1
-            on_death = r["system_state"] == "transition" and r["break_dt"] == r["bar_dt"]
-            if on_death:
-                self.assertEqual(r["ambiguous_intraday_event"], i in true_bars, (r["layer"], i))
-            elif r["system_state"] == "transition":
-                self.assertIsInstance(r["ambiguous_intraday_event"], bool, (r["layer"], i))
-            else:
-                self.assertIsNone(r["ambiguous_intraday_event"], (r["layer"], i))
+            if r["layer"] == "small" and r["break_dt"] == r["bar_dt"]:
+                self.assertEqual(r["ambiguous_intraday_event"], i in true_bars, ("small", i))
+            groups.setdefault((r["layer"], r["break_dt"]), set()).add(
+                r["ambiguous_intraday_event"])
+        for key, values in groups.items():
+            self.assertEqual(len(values), 1, (key, values))
+
+    def test_r8_big_transition_carries_ambiguous_flag(self):
+        """R8（乙）专门用例：seed 24 含一个大层同根歧义死亡；
+        大层死亡缺口必须延续死亡根标志，不能写 False。"""
+        bars = walk(seed=24, n=900)
+        records = build_wave_positions(SYMBOL, bars, source_run_id=SOURCE_RUN, run_id=RUN)
+        groups = {}
+        for r in records:
+            if r["system_state"] == "transition":
+                groups.setdefault((r["layer"], r["break_dt"]), set()).add(
+                    r["ambiguous_intraday_event"])
+        big_true = [key for key, values in groups.items()
+                    if key[0] == "big" and True in values]
+        self.assertTrue(big_true, "seed 24 should contain an ambiguous big death")
+        for key, values in groups.items():
+            self.assertEqual(len(values), 1, (key, values))

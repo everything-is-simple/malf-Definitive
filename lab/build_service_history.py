@@ -11,17 +11,24 @@ ascending inside each block).  Symbol blocks may appear in any file order;
 they are emitted in sorted-symbol order so the writer can enforce the
 ordered-stream contract.  Only one symbol's bars and WavePosition records
 are held at a time.
+
+Resume:
+    --resume 复用 output_dir/pass2_checkpoint.json 与 wave_positions.jsonl.tmp，
+    从中断的 symbol 继续写；pass1 重跑（约 10 分钟），pass2 不重算已完成 symbol。
+    中断时保留 .tmp 与 checkpoint，成功后才原子替换正式文件。
 """
 import argparse
-import csv
+import json
 import os
 import sys
+import time
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 
-from malf.service import (build_rank_pools, build_wave_positions, collect_dead_waves,
-                          write_run_metadata, write_wave_positions)
+from malf.service import (WAVE_POSITION_KEYS, build_rank_pools, build_wave_positions,
+                          collect_dead_waves, validate_wave_position,
+                          write_run_metadata)
 
 
 def group_spans(path):
@@ -64,10 +71,9 @@ def iter_group_bars(path, span):
                    float(fields[4]), float(fields[5]))
 
 
-def build_pools(input_path, stats):
+def build_pools(input_path, stats, spans):
     """v1.1 第一遍：只跑 Core，收全市场已死波段建分位池（与 `python -m malf` 同口径）。"""
     dead = dict(small=[], big=[])
-    spans = sorted(group_spans(input_path))
     for n, span in enumerate(spans, 1):
         bars = list(iter_group_bars(input_path, span))
         part = collect_dead_waves(span[0], bars)
@@ -82,10 +88,63 @@ def build_pools(input_path, stats):
     return build_rank_pools(dead)
 
 
-def iter_symbol_records(input_path, source_run_id, run_id, stats, rank_pools=None):
-    for span in sorted(group_spans(input_path)):
-        symbol = span[0]
-        bars = list(iter_group_bars(input_path, span))
+class OrderedJsonlWriter:
+    """Byte-addressable JSONL writer so pass2 can resume at a checkpoint offset."""
+
+    def __init__(self, path, *, resume=False, checkpoint=None):
+        self.path = path
+        self.previous = None
+        if resume:
+            self.stream = open(path, "ab")
+            if checkpoint and checkpoint.get("last_order_key"):
+                self.previous = tuple(checkpoint["last_order_key"])
+        else:
+            self.stream = open(path, "wb")
+
+    def write(self, record):
+        validate_wave_position(record)
+        order_key = (record["symbol"], record["timeframe"], record["bar_dt"],
+                     0 if record["layer"] == "small" else 1, record["service_version"])
+        if self.previous is not None and order_key <= self.previous:
+            raise ValueError("ordered records must be unique and sorted")
+        self.previous = order_key
+        ordered_record = {field: record[field] for field in WAVE_POSITION_KEYS}
+        line = json.dumps(ordered_record, ensure_ascii=False, separators=(",", ":")) + "\n"
+        self.stream.write(line.encode("utf-8"))
+
+    def flush(self):
+        self.stream.flush()
+        os.fsync(self.stream.fileno())
+
+    def tell(self):
+        return self.stream.tell()
+
+    def close(self):
+        self.stream.close()
+
+
+def _read_json(path):
+    with open(path, encoding="utf-8") as stream:
+        return json.load(stream)
+
+
+def _write_json_atomic(path, obj):
+    temp = path + ".tmp"
+    with open(temp, "w", encoding="utf-8", newline="\n") as stream:
+        json.dump(obj, stream, ensure_ascii=False, separators=(",", ":"))
+    os.replace(temp, path)
+
+
+def _stats_snapshot(stats):
+    return {key: stats[key] for key in
+            ("record_count", "symbol_count", "first_bar_dt", "last_bar_dt")}
+
+
+def run_pass2(input_path, spans, start_index, writer, stats, source_run_id, run_id,
+              rank_pools, checkpoint_path, no_rank, limit):
+    for idx in range(start_index, len(spans)):
+        symbol = spans[idx][0]
+        bars = list(iter_group_bars(input_path, spans[idx]))
         for bar in bars:
             date = bar[0]
             if stats["first_bar_dt"] is None:
@@ -98,12 +157,25 @@ def iter_symbol_records(input_path, source_run_id, run_id, stats, rank_pools=Non
                 stats["last_bar_dt"] = max(stats["last_bar_dt"], date)
         records = build_wave_positions(
             symbol, bars, source_run_id=source_run_id, run_id=run_id, rank_pools=rank_pools)
+        for record in records:
+            writer.write(record)
         stats["symbol_count"] += 1
         stats["record_count"] += len(records)
+        writer.flush()
         if stats["symbol_count"] % 100 == 0:
             print("symbols=%d records=%d" %
                   (stats["symbol_count"], stats["record_count"]), flush=True)
-        yield from records
+        checkpoint = dict(
+            run_id=run_id,
+            input_path=input_path,
+            no_rank=no_rank,
+            limit=limit,
+            next_index=idx + 1,
+            bytes=writer.tell(),
+            last_order_key=list(writer.previous) if writer.previous else None,
+            stats=_stats_snapshot(stats),
+        )
+        _write_json_atomic(checkpoint_path, checkpoint)
 
 
 def main():
@@ -112,6 +184,10 @@ def main():
     parser.add_argument("output_dir")
     parser.add_argument("--source-run-id", required=True)
     parser.add_argument("--run-id", required=True)
+    parser.add_argument("--limit", type=int, default=None,
+                        help="only process the first N symbols (smoke / test)")
+    parser.add_argument("--resume", action="store_true",
+                        help="resume pass2 from pass2_checkpoint.json")
     parser.add_argument("--no-rank", action="store_true",
                         help="skip pass 1 and leave update_rank / stagnation_rank null")
     args = parser.parse_args()
@@ -119,24 +195,63 @@ def main():
     os.makedirs(args.output_dir, exist_ok=True)
     jsonl_path = os.path.join(args.output_dir, "wave_positions.jsonl")
     metadata_path = os.path.join(args.output_dir, "run_metadata.json")
+    checkpoint_path = os.path.join(args.output_dir, "pass2_checkpoint.json")
     temp_jsonl = jsonl_path + ".tmp"
     temp_metadata = metadata_path + ".tmp"
+
+    spans = sorted(group_spans(args.input_path))
+    if args.limit is not None:
+        spans = spans[:args.limit]
+
     stats = dict(record_count=0, symbol_count=0, first_bar_dt=None, last_bar_dt=None,
                  rank_pool=None)
     rank_pools = None
     if not args.no_rank:
-        import time
         t0 = time.time()
-        rank_pools = build_pools(args.input_path, stats)
+        rank_pools = build_pools(args.input_path, stats, spans)
         print("pass1 done in %.0fs" % (time.time() - t0), flush=True)
+
+    resume = bool(args.resume and os.path.exists(checkpoint_path)
+                  and os.path.exists(temp_jsonl))
+    if resume:
+        checkpoint = _read_json(checkpoint_path)
+        if checkpoint["run_id"] != args.run_id or checkpoint["input_path"] != args.input_path:
+            raise SystemExit("checkpoint belongs to a different run/input: %s" % checkpoint_path)
+        if bool(checkpoint.get("no_rank")) != bool(args.no_rank):
+            raise SystemExit("checkpoint no_rank mismatch: %s" % checkpoint_path)
+        if checkpoint.get("limit") != args.limit:
+            raise SystemExit("checkpoint limit %s != current limit %s"
+                             % (checkpoint.get("limit"), args.limit))
+        stats.update(checkpoint["stats"])
+        with open(temp_jsonl, "r+b") as stream:
+            stream.truncate(checkpoint["bytes"])
+        start_index = checkpoint["next_index"]
+        writer = OrderedJsonlWriter(temp_jsonl, resume=True, checkpoint=checkpoint)
+        print("resume at symbol_index=%d records=%d" %
+              (start_index, stats["record_count"]), flush=True)
+    else:
+        for path in (temp_jsonl, checkpoint_path):
+            try:
+                os.remove(path)
+            except FileNotFoundError:
+                pass
+        start_index = 0
+        writer = OrderedJsonlWriter(temp_jsonl, resume=False)
+
+    # limit is stored so a later resume cannot silently change the universe.
+    _write_json_atomic(checkpoint_path, dict(
+        run_id=args.run_id, input_path=args.input_path, no_rank=args.no_rank,
+        limit=args.limit, next_index=start_index, bytes=writer.tell(),
+        last_order_key=None, stats=_stats_snapshot(stats)))
+
     extra = dict(rank_injected=rank_pools is not None, rank_pool=stats["rank_pool"],
-                 rank_rule="malf/percentile.py ExpandingPool; same level+direction, dd<=bar date, MIN_POOL=30")
+                 rank_rule="malf/percentile.py ExpandingPool; same level+direction, dd<=bar date, MIN_POOL=30",
+                 resumed=resume)
     try:
-        write_wave_positions(
-            iter_symbol_records(args.input_path, args.source_run_id, args.run_id, stats, rank_pools),
-            temp_jsonl,
-            ordered=True,
-        )
+        run_pass2(args.input_path, spans, start_index, writer, stats,
+                  args.source_run_id, args.run_id, rank_pools, checkpoint_path,
+                  args.no_rank, args.limit)
+        writer.close()
         write_run_metadata(
             temp_metadata,
             source_run_id=args.source_run_id,
@@ -150,12 +265,16 @@ def main():
         )
         os.replace(temp_jsonl, jsonl_path)
         os.replace(temp_metadata, metadata_path)
+        try:
+            os.remove(checkpoint_path)
+        except FileNotFoundError:
+            pass
     except Exception:
-        for path in (temp_jsonl, temp_metadata):
-            try:
-                os.remove(path)
-            except FileNotFoundError:
-                pass
+        # Keep temp_jsonl + checkpoint so --resume can continue.
+        try:
+            os.remove(temp_metadata)
+        except FileNotFoundError:
+            pass
         raise
     print("records=%d symbols=%d dates=%s..%s" % (
         stats["record_count"], stats["symbol_count"],
