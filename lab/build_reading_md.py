@@ -1,13 +1,16 @@
 # -*- coding: utf-8 -*-
-"""阅读版生成：定义稿 md -> 同名 -阅读版.md（图片全部内嵌 base64 PNG）。
+"""阅读版生成：定义稿 md -> 同目录 <同名>-阅读版.md（图片全部内嵌 base64 PNG）。
 
 起因：客户端 md 预览读不到相对路径 SVG，mermaid 代码块渲染失败。
-做法：18 张编号图 SVG + 9 张 mermaid 缓存 SVG -> Chrome 截图 PNG -> data URI 内嵌。
+做法：编号图 SVG + mermaid 缓存 SVG -> Chrome 截图 PNG -> data URI 内嵌。
 不改 md 原文。mermaid 缓存来自 build_print_doc.py（.workbuddy/tmp/mmd/mmd*.svg），
-若缓存缺失或数量不对，先跑一次 build_print_doc.py。
+若缓存缺失或数量不对，先对同一份 md 跑一次 build_print_doc.py。
 
-用法：python lab/build_reading_md.py
+用法：
+  python lab/build_reading_md.py
+  python lab/build_reading_md.py --src "docs/05-权威/MALF增强版v3.1A股权威定义-2026-12-03.md"
 """
+import argparse
 import base64
 import os
 import re
@@ -15,12 +18,30 @@ import subprocess
 import tempfile
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-SRC = os.path.join(ROOT, 'docs', '05-权威', 'MALF终极权威定义（A股版）.md')
-OUT = os.path.join(ROOT, 'docs', '05-权威', 'MALF终极权威定义（A股版）-阅读版.md')
+ap = argparse.ArgumentParser()
+ap.add_argument('--src', default='docs/05-权威/MALF终极权威定义（A股版）.md', help='源 md（相对项目根或绝对路径）')
+args = ap.parse_args()
+SRC = args.src if os.path.isabs(args.src) else os.path.join(ROOT, args.src)
+assert os.path.exists(SRC), '源文件不存在：' + SRC
+STEM = os.path.splitext(os.path.basename(SRC))[0]
+OUT = os.path.join(os.path.dirname(SRC), STEM + '-阅读版.md')
 FIGS = os.path.join(ROOT, 'docs', 'malf-definitive-figs')
 MMD = os.path.join(ROOT, '.workbuddy', 'tmp', 'mmd')
 PNG_DIR = os.path.join(ROOT, '.workbuddy', 'tmp', 'reading_png')
-CHROME = os.environ.get('MALF_BROWSER', r'C:\Program Files\Google\Chrome\Application\chrome.exe')
+def _find_browser():
+    env = os.environ.get('MALF_BROWSER')
+    if env and os.path.exists(env):
+        return env
+    for p in (r'C:\Program Files\Google\Chrome\Application\chrome.exe',
+              r'C:\Program Files (x86)\Google\Chrome\Application\chrome.exe',
+              r'C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe',
+              r'C:\Program Files\Microsoft\Edge\Application\msedge.exe'):
+        if os.path.exists(p):
+            return p
+    raise SystemExit('找不到 Chrome / Edge')
+
+
+CHROME = _find_browser()
 SCALE = 2
 
 

@@ -1,28 +1,43 @@
 # -*- coding: utf-8 -*-
-"""打印版生成：docs/05-权威/MALF终极权威定义（A股版）.md -> 同目录 -打印版.html + -打印版.pdf。
+"""打印版生成：指定 md -> 同目录 <同名>-打印版.html + <同名>-打印版.pdf。
 
-不改 md 原文。产物：
-- docs/05-权威/MALF终极权威定义（A股版）-打印版.html（自包含：编号图与 mermaid 图内联）
-- docs/05-权威/MALF终极权威定义（A股版）-打印版.pdf（Edge headless 打印，A4，页脚带日期与页码）
+不改 md 原文。产物（同名派生，一份内容一份文件）：
+- <同名>-打印版.html（自包含：编号图与 mermaid 图内联）
+- <同名>-打印版.pdf（Edge headless 打印，A4，页脚带日期与页码）
 
 结构：封面 -> 全文目录 -> 每个大章节独立起页（章首带本章小索引）。
 页码用 CSS @page margin boxes（Edge 131+ 支持 counter(page) / counter(pages)）。
 mermaid 先用本地 mermaid.min.js 在 Edge headless 里渲染，dump-dom 抽出静态 SVG 再内联，
 PDF 生成不依赖 JS。中间产物放 .workbuddy/tmp/mmd/（不入库）。
 
-用法：python lab/build_print_doc.py
+用法：
+  python lab/build_print_doc.py                       # 默认已签 v3.1 原件
+  python lab/build_print_doc.py --src "docs/05-权威/MALF增强版v3.1A股权威定义-2026-12-03.md"
+    --label "v3.1 增强版 · 文字风格稿" --sub "结构定义 · 不是策略 · 增强版文字重写"
 """
-import os, re, sys, subprocess, glob
+import os, re, sys, subprocess, glob, argparse, datetime
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.stdout.reconfigure(encoding='utf-8')
-SRC = os.path.join(ROOT, 'docs', '05-权威', 'MALF终极权威定义（A股版）.md')
-OUT_HTML = os.path.join(ROOT, 'docs', '05-权威', 'MALF终极权威定义（A股版）-打印版.html')
-OUT_PDF = os.path.join(ROOT, 'docs', '05-权威', 'MALF终极权威定义（A股版）-打印版.pdf')
+
+ap = argparse.ArgumentParser()
+ap.add_argument('--src', default='docs/05-权威/MALF终极权威定义（A股版）.md', help='源 md（相对项目根或绝对路径）')
+ap.add_argument('--label', default='v3.1 · 已签署', help='页眉右侧版本标签')
+ap.add_argument('--sub', default='结构定义 · 不是策略 · 已签署的权威定义', help='封面副标题')
+ap.add_argument('--note', default='', help='封面生成说明补充句')
+args = ap.parse_args()
+
+SRC = args.src if os.path.isabs(args.src) else os.path.join(ROOT, args.src)
+assert os.path.exists(SRC), '源文件不存在：' + SRC
+STEM = os.path.splitext(os.path.basename(SRC))[0]
+OUT_HTML = os.path.join(os.path.dirname(SRC), STEM + '-打印版.html')
+OUT_PDF = os.path.join(os.path.dirname(SRC), STEM + '-打印版.pdf')
 FIGS = os.path.join(ROOT, 'docs', 'malf-definitive-figs')
 MMD = os.path.join(ROOT, '.workbuddy', 'tmp', 'mmd')
-TODAY = '2026-11-28'
-DOC_TITLE = 'MALF 终极权威定义（A股版）'
+TODAY = datetime.date.today().isoformat()
+_src_head = open(SRC, encoding='utf-8').read()
+_m = re.search(r'^#\s+(.+)$', _src_head, re.M)
+DOC_TITLE = _m.group(1).strip() if _m else STEM
 
 EDGE = None
 for p in (r'C:\Program Files\Google\Chrome\Application\chrome.exe',
@@ -58,7 +73,7 @@ while i < len(lines):
     if not s:
         i += 1
         continue
-    m = re.match(r'^(#{1,4})\s+(.*)$', s)
+    m = re.match(r'^(#{1,5})\s+(.*)$', s)
     if m:
         tokens.append(('h%d' % len(m.group(1)), 0, m.group(2).strip()))
         i += 1
@@ -280,6 +295,8 @@ for ch in chapters:
         if t[0] in ('h3', 'h4'):
             sid = submap.get(t[2], slug(t[2], seen2))
             body.append('<%s id="%s">%s</%s>' % (t[0], sid, inline(t[2]), t[0]))
+        elif t[0] == 'h5':
+            body.append('<h5>%s</h5>' % inline(t[2]))
         elif t[0] == 'li':
             run = []
             while k < len(toks) and (toks[k][0] == 'li' or (toks[k][1] > 0 and toks[k][0] in ('table', 'p', 'pre'))):
@@ -297,8 +314,8 @@ for ch in chapters:
 css = '''
 :root{--color-text-primary:#1a1a1a;--color-text-tertiary:#6d6d6d;--font-sans:"Microsoft YaHei","SimHei",sans-serif;}
 @page{size:A4;margin:18mm 15mm 16mm 15mm;
-  @top-center{content:"MALF 终极权威定义（A股版）· v3.1 · 已签署";font-family:"Microsoft YaHei",sans-serif;font-size:8pt;color:#888;}
-  @bottom-left{content:"2026-11-27 打印版";font-family:"Microsoft YaHei",sans-serif;font-size:8pt;color:#888;}
+  @top-center{content:"%%HEADER%%";font-family:"Microsoft YaHei",sans-serif;font-size:8pt;color:#888;}
+  @bottom-left{content:"%%FOOTER%%";font-family:"Microsoft YaHei",sans-serif;font-size:8pt;color:#888;}
   @bottom-right{content:"第 " counter(page) " 页 / 共 " counter(pages) " 页";font-family:"Microsoft YaHei",sans-serif;font-size:8pt;color:#888;}}
 @page cover{margin:0;
   @top-center{content:none}@bottom-left{content:none}@bottom-right{content:none}}
@@ -309,6 +326,8 @@ h1,h2,h3,h4,.figtitle,figcaption,th,.toc,.chidx,.cover *{font-family:"Microsoft 
 h2{font-size:17pt;border-bottom:2.5pt solid #2b4a6b;color:#2b4a6b;padding-bottom:4pt;margin:0 0 10pt;}
 h3{font-size:13.5pt;color:#24425e;margin:16pt 0 6pt;border-left:4pt solid #2b4a6b;padding-left:6pt;}
 h4{font-size:11.5pt;color:#333;margin:12pt 0 4pt;}
+h5{font-size:10pt;color:#2b4a6b;margin:9pt 0 3pt;padding:3pt 0 3pt 7pt;background:#f6f8fa;
+  border-left:2.5pt solid #9db4c9;font-weight:600;page-break-after:avoid;}
 p{margin:5pt 0;text-align:justify;}
 strong{color:#111;}
 code{font-family:Consolas,monospace;font-size:9.5pt;background:#f2f2f2;padding:0 3pt;border-radius:2pt;}
@@ -364,6 +383,8 @@ def li_ch(ch):
     o.append('</ol></div>')
     return ''.join(o)
 
+css = css.replace('%%HEADER%%', '%s · %s' % (DOC_TITLE, args.label)).replace('%%FOOTER%%', '%s 打印版' % TODAY)
+
 o = ['<!DOCTYPE html><html lang="zh-CN"><head><meta charset="utf-8"><title>%s · 打印版</title><style>%s</style></head><body>' % (DOC_TITLE, css)]
 
 # 封面：用 md 开头的信息表
@@ -373,12 +394,13 @@ for t in front:
         info_rows = t[2]
         break
 quote = next((t[2] for t in front if t[0] == 'quote'), '')
-o.append('<section class="cover"><h1>%s</h1><div class="sub">结构定义 · 不是策略 · 已签署的权威定义</div>' % DOC_TITLE)
+o.append('<section class="cover"><h1>%s</h1><div class="sub">%s</div>' % (DOC_TITLE, args.sub))
 if info_rows:
     o.append(render_table(info_rows))
 if quote:
     o.append('<div class="warn">%s</div>' % inline(quote))
-o.append('<div class="gen">打印版由 %s 的 md 生成（2026-11-27 生成；含 2026-11-27 勘误与 P28）。<br>格式：A4；每个大章节独立起页并附本章索引；全文索引见下一页。</div></section>' % os.path.basename(SRC))
+o.append('<div class="gen">打印版由 %s 的 md 生成（%s 生成）。%s<br>格式：A4；每个大章节独立起页并附本章索引；全文索引见下一页。</div></section>'
+         % (os.path.basename(SRC), TODAY, args.note))
 
 # 全文目录
 o.append('<section class="toc"><h2>全文目录</h2>')
