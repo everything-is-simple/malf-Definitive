@@ -4,7 +4,7 @@
 >
 > **证据路径**：相对仓库根；`data/processed/**` 不入库（`.gitignore`），但可由 §9 的脚本重跑。
 >
-> 最近更新：2026-12-03（补登 12-02 全部工作 T-76–T-80；T-60–T-75 移入 O7 表；T-01–T-80 已登记）
+> 最近更新：2026-12-03（补登 12-02 工作 T-76–T-80；T-60–T-75 移入 O7 表；新增 T-81–T-83：数据清理、R8/R9、断点续传与全 A 启动；T-01–T-83 已登记，T-83 进行中）
 
 ## 一、规则层（引擎与条文对齐）
 
@@ -121,7 +121,10 @@
 | T-78 | 2026-12-02 | Step 16：57 键覆盖补齐 + A3 守护枢轴修正 | 57 键"独立断言取值"41→57，补 8 例 → **94 tests OK**；抓到 A3：上涨守护枢轴取区间最大而非最低（价格对、位置错），314 smoke 活记录 41.98%、死亡根 35.70% 位置错；两处改传 `not up`，旧测试改独立算法；314 重跑 `o7_v11_smoke_20261202_step16` 685,500 条、位置错 0；新旧逐字段仅 `run_id` + `active_guard_pivot_id` 135,666 + `broken_guard_pivot_id` 6,254 三处差异，其余 54 键不变。R7/R8/R9 待裁决（用户 12-02 10:22 暂停全历史重跑） | 314 只 / 685,500 条 | `docs/07-证据/18-Service-schema-v1.1-Step16-2026-12-02.md`、`lab/check_big_guard_pivot.py`、`lab/step16_field_coverage.py`、`data/processed/o7_v11_smoke_20261202_step16/`；E1 | Step 16 完成；R7 暂停 |
 | T-79 | 2026-12-02 | 每日 state 真实次日（2026-12-01） | sync：底座 11-27、增量 11,315 行 / 5,577 只 / 新股 9、末根 12-01、259.8s；全量 5,922/5,922、错误 0、1,112s；有效 5,572 / 停牌 350；大波段活 5,284（UP 847 / DN 4,437），三态 wait 4,910 / raised 187 / advance 187；小波段活 3,197；两层 same 2,580 / counter 617；diff 对 11-30：变化 908 只（大换向 96、大三态 313、小换向 326、小三态 856、两层关系 337），大换向 DN→空 59 / 空→UP 22 / DN→UP 12 / 空→DN 2 / UP→空 1 | 5,922 只 / 18.38M 根 | `data/processed/history/daily/state_2026-12-01.csv`、`summary_2026-12-01.json`、`diff_2026-12-01.{csv,json}`、`.workbuddy/tmp/daily_state.log`；E1 | 完成（V-07 再次实跑） |
 | T-80 | 2026-12-02 | v3.2 线：Step 1 查书 + 统一出生 what-if（只读，不入 v3.1 规则） | 新增 Q-83–Q-90（累计 90 条）；六问逐条回答；书内无"盘整→上破门禁→出生"的波段出生定义，v3.1 出生装置无书源；"击穿那根 = 反向出生根"属 MALF 自定（E4）。what-if：死亡那根同根反向出生、无盘整 / 门禁 / 过渡区；600519 现行 143 vs 统一 178 波，314 只 16,446 vs 20,218 波，过渡 bar 95,771 | 1 + 313 只 / 340,675 根 | `docs/01-来源/02-v3.2查书-逆向走势与波段出生（Step1）-2026-12-02.md`、`lab/whatif_unified_birth.py`、`data/processed/whatif_unified_birth_20261202/summary.json`；E2/E4 + E1 | v3.2 线；Step 1 落盘，不进 v3.1 |
+| T-81 | 2026-12-03 | 数据目录清理 | 删除 24 项、释放 **107.73GB**；`data/processed` 从约 109GB 降到 **1.2GB**。删除：v1.0 全历史 JSONL（44.6GB）、v1.1 旧全历史 JSONL（56.9GB）、旧 smoke/回归 JSONL（约 5.5GB）、`_diag_history` / old `full_run*` / `_probe_early` / `video` / `nested`（约 1.0GB）、`.workbuddy/tmp/sample400k.jsonl`（632MB）等。保留：`data/raw/**`（只进不改）、`data/processed/history`（74MB）、`whatif_unified_birth_20261202`、各 O7 run 的 metadata / Step 14–15 证据 | 释放 107.73GB；剩余 1.2GB | `.workbuddy/tmp/cleanup_20261203.json`（删除清单与大小）；E1 | 完成 |
+| T-82 | 2026-12-03 | R8（乙）+ R9（甲）落地 | R8：`malf/service.py` 大层死亡缺口改为 `last_dead["d"] in last_dead["newbars"]`，过渡期全程带旧波死亡根标志，与小层一致；R9：维持 `malf-service-v1.1`，不升版。测试 94→**96**（新增 R8 seed 24 大层用例 + 断点续传用例），全绿。314 smoke：685,500 条、57 键校验 0 违例、守护枢轴位置错 0；与 Step 16 smoke 逐字段对比仅 `ambiguous_intraday_event` 106 条不同，其余 56 键（除 run_id）全同 | 314 只 / 685,500 条 | `data/processed/o7_v11_smoke_r8_20261203/`、`.workbuddy/tmp/o7_v11_smoke_r8_20261203.log`、`tests/test_build_resume.py`；E1 | 完成 |
+| T-83 | 2026-12-03 | 断点续传 + 全 A 重跑（进行中） | `lab/build_service_history.py` 新增 `--limit` / `--resume`：pass2 每 symbol 落 `pass2_checkpoint.json`（`next_index`、输出字节、`last_order_key`、stats），中断后截断到 checkpoint 再续写；成功才原子替换正式 JSONL，失败保留 `.tmp` 与 checkpoint。全 A run `o7_v11_full_r8_20261203` 已后台启动，输入 `data/raw/history/bars_all_history.csv`、source-run-id `c27-bars-all-history` | 目标 36,743,068 条 / 5,913 只 | `data/processed/o7_v11_full_r8_20261203/pass2_checkpoint.json`、`.workbuddy/tmp/o7_v11_full_r8_20261203.log`；E1（进行中） | 🟨 进行中；Step 17 待完成 |
 
 ---
 
-**当前未闭合项**：见 `TODO.md` §三·补（R7 暂停 / R8 / R9 / Step 17）与 V-08–V-10。V-01 已撤销；V-02 / V-03 / V-04 / V-04b / V-05 / V-06 / V-07 已闭合。
+**当前未闭合项**：见 `TODO.md` §三·补（R7 全 A 进行中 / Step 17 待 R7）与 §三·补-2（IN-1–IN-6）、V-08–V-10。V-01 已撤销；V-02–V-07 已闭合；R8/R9 已确认并落地。
