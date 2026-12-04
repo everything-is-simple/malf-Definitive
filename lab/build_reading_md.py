@@ -19,7 +19,7 @@ import tempfile
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 ap = argparse.ArgumentParser()
-ap.add_argument('--src', default='docs/05-权威/MALF终极权威定义（A股版）.md', help='源 md（相对项目根或绝对路径）')
+ap.add_argument('--src', default='docs/05-权威/MALF增强版v3.1A股权威定义-2026-12-03.md', help='源 md（相对项目根或绝对路径）')
 args = ap.parse_args()
 SRC = args.src if os.path.isabs(args.src) else os.path.join(ROOT, args.src)
 assert os.path.exists(SRC), '源文件不存在：' + SRC

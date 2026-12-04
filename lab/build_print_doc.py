@@ -21,7 +21,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.stdout.reconfigure(encoding='utf-8')
 
 ap = argparse.ArgumentParser()
-ap.add_argument('--src', default='docs/05-权威/MALF终极权威定义（A股版）.md', help='源 md（相对项目根或绝对路径）')
+ap.add_argument('--src', default='docs/05-权威/MALF增强版v3.1A股权威定义-2026-12-03.md', help='源 md（相对项目根或绝对路径）')
 ap.add_argument('--label', default='v3.1 · 已签署', help='页眉右侧版本标签')
 ap.add_argument('--sub', default='结构定义 · 不是策略 · 已签署的权威定义', help='封面副标题')
 ap.add_argument('--note', default='', help='封面生成说明补充句')
