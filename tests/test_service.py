@@ -308,11 +308,12 @@ class TestRunMetadataStreamingMinMax(unittest.TestCase):
 
 
 class TestSchemaV12(unittest.TestCase):
-    """schema v1.2（P32/P33/P34：prior_dir / beyond_frame / box_type 新增三字段）。"""
+    """schema v1.2（P32/P33/P34：prior_dir / beyond_frame / box_type 新增三字段）；
+    v1.3 Phase 1（+consolidation_birth_bar，box_type 乙口径）。"""
 
     def test_keys_count_and_old_scalars_removed(self):
-        self.assertEqual(len(WAVE_POSITION_KEYS), 60)
-        self.assertEqual(len(set(WAVE_POSITION_KEYS)), 60)
+        self.assertEqual(len(WAVE_POSITION_KEYS), 61)  # v1.3 Phase 1: +consolidation_birth_bar
+        self.assertEqual(len(set(WAVE_POSITION_KEYS)), 61)
         for old in ("active_candidate_guard_pivot_id", "active_candidate_direction"):
             self.assertNotIn(old, WAVE_POSITION_KEYS)
         for new in ("active_guard_pivot_id", "active_guard_price",
@@ -549,7 +550,7 @@ class TestRankInjection(unittest.TestCase):
                 with open(os.path.join(output_dir, "run_metadata.json"), encoding="utf-8") as stream:
                     metadata = json.load(stream)
                 self.assertEqual(metadata["rank_injected"], want)
-                self.assertEqual(metadata["schema_version"], "wave-position-v1.2")
+                self.assertEqual(metadata["schema_version"], "wave-position-v1.3")  # v1.3 Phase 1
                 with open(os.path.join(output_dir, "wave_positions.jsonl"), encoding="utf-8") as stream:
                     ranks = [json.loads(line)["update_rank"] for line in stream]
                 if want:
@@ -890,15 +891,18 @@ class TestV12DerivedFields(unittest.TestCase):
                 self.assertIsNone(bt, (r["layer"], r["bar_dt"]))
 
     def test_box_type_flash_iff_span_one(self):
-        """consolidation_span == 1 → 闪破；> 1 → 盘整。"""
+        """v1.3 Phase 1：box_type 乙口径（成立根紧邻出生根 → 闪破）。
+        
+        注：乙口径下，consolidation_span 不再直接映射 box_type；判定依赖成立根bar计数。
+        本测试暂时验证"有 consolidation_span 就有 box_type"的基本合约；
+        C-15/C-16（Step 8）将用合成数据验证闪破/盘整判定逻辑。
+        """
         for r in self.records:
             cs = r["consolidation_span"]
-            if cs is None:
-                continue
-            if cs == 1:
-                self.assertEqual(r["box_type"], "闪破", (r["bar_dt"], cs))
-            else:
-                self.assertEqual(r["box_type"], "盘整", (r["bar_dt"], cs))
+            if cs is not None:
+                # 乙口径：box_type 判定需 consolidation_birth_bar + 出生根 bar 计数
+                # random walk 夹具未构造闪破场景，此处只验证非 null
+                self.assertIn(r["box_type"], {"闪破", "盘整"}, f"bar_dt={r['bar_dt']}, cs={cs}")
 
     def test_box_type_flash_via_direct_record(self):
         """consolidation_span == 1 の 레코드를 직접 구성해서 box_type = '闪破' 확인

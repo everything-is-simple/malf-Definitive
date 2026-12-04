@@ -31,8 +31,8 @@ PIVOT_DETECTION_RULE_VERSION = "fractal_k2_v1.0"
 CORE_EVENT_ORDERING_VERSION = "core-event-order-v1"
 PRICE_COMPARE_POLICY = "hfq_x100_halfup_v1"
 DEFAULT_SAMPLE_VERSION = "input-defined-v1"
-SERVICE_VERSION = "malf-service-v1.2"
-SCHEMA_VERSION = "wave-position-v1.2"
+SERVICE_VERSION = "malf-service-v1.3"  # Phase 1: E-2 only (59 keys)
+SCHEMA_VERSION = "wave-position-v1.3"  # Phase 1: +consolidation_birth_bar, box_type乙口径
 
 # bar_dt 合法格式：真实数据为 ISO 日期；合成测试夹具另用两种确定性标签
 #（YYYY-NNN 随机游走、golden fixture 的 dNN）。显式枚举，垃圾字符串一律拒。
@@ -66,14 +66,14 @@ WAVE_POSITION_KEYS = (
     "birth_bar_id", "confirmed_wave_id",
     "new_count", "no_new_span", "wave_age", "transition_span",
     "update_rank", "stagnation_rank",
-    "birth_type", "consolidation_span", "void_count",
+    "birth_type", "consolidation_span", "consolidation_birth_bar", "void_count",
     "hl_count", "phase", "layer_relation", "small_below_big_high",
     "gap_bars", "ambiguous_intraday_event",
     # P32（v1.2）：过渡来向（派生自 old_direction）
     "prior_dir",
     # P33（v1.2）：小波段是否突破大波段前高（派生自 small_below_big_high，layer_relation == "same" 时有效）
     "beyond_frame",
-    # P34（v1.2）：盘整类型（甲口径：consolidation_span == 1 → "闪破"，否则 "盘整"，无则 null）
+    # P34（v1.3 乙口径）：盘整类型（闪破 = 成立根紧邻出生根，盘整 = 间隔 ≥2 根，无则 null）
     "box_type",
     "core_rule_version", "lifespan_rule_version",
     "pivot_detection_rule_version", "core_event_ordering_version",
@@ -195,7 +195,7 @@ def _apply_common(record, relation, gap_bars):
     record["gap_bars"] = gap_bars
 
 def _apply_derived(record):
-    """P32/P33/P34（v1.2）：三个派生字段，所有记录均需调用，调用须在 _apply_common 之后。"""
+    """P32/P33/P34/P34-乙（v1.3）：派生字段，所有记录均需调用，调用须在 _apply_common 之后。"""
     # P32 prior_dir：过渡区记录报旧波段方向，其他态为 null
     if record["system_state"] == "transition":
         record["prior_dir"] = record["old_direction"]
@@ -209,12 +209,32 @@ def _apply_derived(record):
         record["beyond_frame"] = (not below) if below is not None else None
     # else: stays None
 
-    # P34 box_type（甲口径）：有 consolidation_span 的出生记录，==1 → 闪破，否则 → 盘整
-    cs = record["consolidation_span"]
-    if cs is not None:
-        record["box_type"] = "闪破" if cs == 1 else "盘整"
-    # else: stays None
+    # P34 乙口径（v1.3）：consolidation_birth_bar（成立根 bar 计数，0 起 index）
+    # 仅出生记录非空（从 zone[1] 派生），非出生记录为 null
+    # consolidation_birth_bar 须在 _small_record / _big_record 出生分支里设置，这里不动它
 
+    # P34 乙口径（v1.3）：box_type 判定（闪破 vs 盘整）
+    # 判定依赖 consolidation_birth_bar + 出生根 bar 计数（即当前 i）
+    # 由 _small_record / _big_record 在出生分支调用 _derive_box_type 完成
+    # 此函数不再处理 box_type（已下放到记录生成处）
+
+
+def _derive_box_type(birth_bar, consolidation_birth_bar):
+    """P34 乙口径：闪破判定（成立根紧邻出生根 → 闪破，否则 → 盘整）。
+    
+    Args:
+        birth_bar: 出生根 bar 计数（0 起 index，即当前 i）
+        consolidation_birth_bar: 盘整成立根 bar 计数（0 起 index，来自 zone[1]）
+    
+    Returns:
+        "闪破" | "盘整" （非出生记录在外层返回 None）
+    """
+    if consolidation_birth_bar is None:
+        return None  # 非出生记录
+    if birth_bar == consolidation_birth_bar + 1:
+        return "闪破"
+    else:
+        return "盘整"
 
 def _small_wave_context(events, symbol, timeframe):
     births = {}
@@ -284,6 +304,7 @@ def _small_record(base, trace, snap, births, deaths, i, dates, symbol, timeframe
                 "opposite_direction_after_break"
             )
             record["consolidation_span"] = event["zone"][1] - event["zone"][0] + 1
+            record["consolidation_birth_bar"] = event["zone"][1]  # v1.3：成立根 bar 计数（0 起 index）
             record["void_count"] = event["voids"]
             record["transition_span"] = event["trans"]
             record["birth_bar_id"] = _pivot_id(symbol, timeframe, "small", i)
@@ -291,6 +312,8 @@ def _small_record(base, trace, snap, births, deaths, i, dates, symbol, timeframe
             record["old_wave_id"] = prior[1] if prior is not None else None
             record["old_direction"] = prior[0]["dir"] if prior is not None else None
             record["break_dt"] = dates[prior[0]["i"]] if prior is not None else None
+            # v1.3 P34 乙口径：box_type 判定（闪破 vs 盘整）
+            record["box_type"] = _derive_box_type(i, record["consolidation_birth_bar"])
         _apply_common(record, relation, gap_bars)
         _apply_derived(record)
         return record
@@ -425,9 +448,12 @@ def _big_record(base, snap, waves, small_trace, small_events, i, dates, symbol, 
                 record["confirmed_wave_id"] = record["wave_id"]
                 if birth_event is not None:
                     record["consolidation_span"] = birth_event["zone"][1] - birth_event["zone"][0] + 1
+                    record["consolidation_birth_bar"] = birth_event["zone"][1]  # v1.3：大层继承小层成立根
                     record["void_count"] = birth_event["voids"]
                     if previous is None:
                         record["transition_span"] = birth_event["trans"]
+                    # v1.3 P34 乙口径：大层出生的 box_type 判定（同样用小层 zone）
+                    record["box_type"] = _derive_box_type(i, record["consolidation_birth_bar"])
         record.update(new_count=snap["n"], no_new_span=snap["no_new_span"],
                       wave_age=snap["wave_age"], hl_count=snap["hl_count"], phase=snap["phase"])
         _apply_common(record, relation, gap_bars)
