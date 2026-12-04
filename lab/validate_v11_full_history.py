@@ -10,7 +10,7 @@ import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from malf.service import validate_wave_position  # noqa: E402
+from malf.service import validate_wave_position, WAVE_POSITION_KEYS  # noqa: E402
 
 CHECKPOINTS = (1_000_000, 2_000_000, 5_000_000, 10_000_000, 36_000_000)
 
@@ -41,7 +41,7 @@ def main():
     out = dict(
         run_id=meta["run_id"], schema_version=meta["schema_version"],
         service_version=meta["service_version"],
-        validator="malf/service.py validate_wave_position (Step 14 R1, 57 keys)",
+        validator="malf/service.py validate_wave_position (%d keys)" % len(WAVE_POSITION_KEYS),
         lines=total, metadata_record_count=meta["record_count"],
         count_match=total == meta["record_count"],
         violations=bad, violation_kinds=errors,
