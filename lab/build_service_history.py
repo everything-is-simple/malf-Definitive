@@ -16,9 +16,18 @@ Resume:
     --resume 复用 output_dir/pass2_checkpoint.json 与 wave_positions.jsonl.tmp，
     从中断的 symbol 继续写；pass1 重跑（约 10 分钟），pass2 不重算已完成 symbol。
     中断时保留 .tmp 与 checkpoint，成功后才原子替换正式文件。
+
+Parallel:
+    --workers N（默认 1 = 既有顺序行为）用 multiprocessing（Windows spawn）按 symbol
+    切分并行跑 pass2；每个 worker 持一份独立分位池副本（每只标的开始时
+    build_wave_positions 会 pool.seek(该股首日)，按 symbol 切分天然独立）。
+    结果用 pool.imap 按任务顺序返回，写入顺序、断点续传与统计口径与顺序模式一致。
+    方式依据：TASK-LOG T-93 实测（threading 0.54x 否决；multiprocessing 2.15x；
+    三模式逐记录 0 不一致）。
 """
 import argparse
 import json
+import multiprocessing as mp
 import os
 import sys
 import time
@@ -88,6 +97,25 @@ def build_pools(input_path, stats, spans):
     return build_rank_pools(dead)
 
 
+_POOLS = None  # 多进程 worker 内的分位池（每个 worker 一份独立副本）
+
+
+def _init_worker(pools):
+    global _POOLS
+    _POOLS = pools
+
+
+def _pass2_task(task):
+    """一个 symbol 的 pass2 计算单元：读该股 bars → build_wave_positions。"""
+    input_path, span, source_run_id, run_id = task
+    bars = list(iter_group_bars(input_path, span))
+    records = build_wave_positions(
+        span[0], bars, source_run_id=source_run_id, run_id=run_id, rank_pools=_POOLS)
+    return (span[0], records,
+            bars[0][0] if bars else None,
+            bars[-1][0] if bars else None)
+
+
 class OrderedJsonlWriter:
     """Byte-addressable JSONL writer so pass2 can resume at a checkpoint offset."""
 
@@ -141,7 +169,11 @@ def _stats_snapshot(stats):
 
 
 def run_pass2(input_path, spans, start_index, writer, stats, source_run_id, run_id,
-              rank_pools, checkpoint_path, no_rank, limit):
+              rank_pools, checkpoint_path, no_rank, limit, workers=1):
+    if workers > 1:
+        _run_pass2_parallel(input_path, spans, start_index, writer, stats, source_run_id,
+                            run_id, rank_pools, checkpoint_path, no_rank, limit, workers)
+        return
     for idx in range(start_index, len(spans)):
         symbol = spans[idx][0]
         bars = list(iter_group_bars(input_path, spans[idx]))
@@ -178,6 +210,42 @@ def run_pass2(input_path, spans, start_index, writer, stats, source_run_id, run_
         _write_json_atomic(checkpoint_path, checkpoint)
 
 
+def _run_pass2_parallel(input_path, spans, start_index, writer, stats, source_run_id,
+                        run_id, rank_pools, checkpoint_path, no_rank, limit, workers):
+    """并行 pass2：按 symbol 切分，pool.imap 保序返回，逐只写盘 + 落 checkpoint。"""
+    tasks = [(input_path, spans[idx], source_run_id, run_id)
+             for idx in range(start_index, len(spans))]
+    context = mp.get_context("spawn")
+    with context.Pool(workers, initializer=_init_worker, initargs=(rank_pools,)) as pool:
+        for offset, (_symbol, records, first_dt, last_dt) in enumerate(
+                pool.imap(_pass2_task, tasks, chunksize=1)):
+            idx = start_index + offset
+            if first_dt is not None:
+                stats["first_bar_dt"] = (first_dt if stats["first_bar_dt"] is None
+                                         else min(stats["first_bar_dt"], first_dt))
+                stats["last_bar_dt"] = (last_dt if stats["last_bar_dt"] is None
+                                        else max(stats["last_bar_dt"], last_dt))
+            for record in records:
+                writer.write(record)
+            stats["symbol_count"] += 1
+            stats["record_count"] += len(records)
+            writer.flush()
+            if stats["symbol_count"] % 100 == 0:
+                print("symbols=%d records=%d" %
+                      (stats["symbol_count"], stats["record_count"]), flush=True)
+            checkpoint = dict(
+                run_id=run_id,
+                input_path=input_path,
+                no_rank=no_rank,
+                limit=limit,
+                next_index=idx + 1,
+                bytes=writer.tell(),
+                last_order_key=list(writer.previous) if writer.previous else None,
+                stats=_stats_snapshot(stats),
+            )
+            _write_json_atomic(checkpoint_path, checkpoint)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("input_path")
@@ -190,6 +258,8 @@ def main():
                         help="resume pass2 from pass2_checkpoint.json")
     parser.add_argument("--no-rank", action="store_true",
                         help="skip pass 1 and leave update_rank / stagnation_rank null")
+    parser.add_argument("--workers", type=int, default=1,
+                        help="pass2 并行 worker 数（multiprocessing spawn；默认 1 = 顺序）")
     args = parser.parse_args()
 
     os.makedirs(args.output_dir, exist_ok=True)
@@ -246,11 +316,11 @@ def main():
 
     extra = dict(rank_injected=rank_pools is not None, rank_pool=stats["rank_pool"],
                  rank_rule="malf/percentile.py ExpandingPool; same level+direction, dd<=bar date, MIN_POOL=30",
-                 resumed=resume)
+                 resumed=resume, workers=args.workers)
     try:
         run_pass2(args.input_path, spans, start_index, writer, stats,
                   args.source_run_id, args.run_id, rank_pools, checkpoint_path,
-                  args.no_rank, args.limit)
+                  args.no_rank, args.limit, workers=args.workers)
         writer.close()
         write_run_metadata(
             temp_metadata,
