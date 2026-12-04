@@ -77,11 +77,11 @@
 |---|---|---|---|---|---|---|
 | E-1 | 引擎状态快照（= IN-1b）：活波段 / 守护序列 / 分位池游标可序列化，单只标的从末根状态续算，耗时与新增根数成正比 | `malf/core.py` + `malf/service.py` | 算力工程（实现层，不改判定语义） | 不升 core_rule_version | 否（快照由回放生成） | 二 |
 | E-2 | 真 flash（= P34 乙口径）：新增 `consolidation_birth_bar`（= Core `zone[1]`），`box_type` 判"出生根紧邻成立根 → 闪破"，读出非恒定值 | `malf/service.py`（实际落地：Service 层派生，**Core 零改动**） | **规则变更**（研究型，Step 2–14 已走完） | `service_version`/`schema_version` 升 v1.3（60→61 键）；`core_rule_version` 不变 | **是**（已完成） | 一 Phase 1 ✅ **完成**（2026-12-04 签署，T-89/T-90） |
-| E-3 | 4 路并行生产：symbol 级切分，4 个 worker 同时各算各的，各 worker 独立分位池副本 | `lab/` runner 层 | 算力工程 | 无 | 否 | 二 |
+| E-3 | 4 路并行生产：symbol 级切分，4 个 worker 同时各算各的，各 worker 独立分位池副本；**2026-12-04 A/B 实测裁定用 `multiprocessing`（threading 实测 0.54x 更慢，否决）** | `lab/` runner 层 | 算力工程 | 无 | 否 | 二（方式已裁定，待实现） |
 | E-4 | 盘整边界收缩（2026-12-04 挂起的移植第 3 层）：过渡边界从"死亡定值、只作审计"变"只朝内移的活边界"；性质未定（搬运 v3.2 R-12.5 or 新造——v3.1 盘整期无活波段，照搬会写出永不触发的死条款） | `malf/core.py` | **规则变更** | `core_rule_version` +1 | **是** | 一 Phase 2 ⏸ **已暂缓**（2026-12-04 用户裁决；规格草案 `04-设计/13` 与书证 Q-94..Q-101 保留在案，重启需重走签署） |
 | E-5 | 分位池增量维护：每日新死波段进池，不重建全市场池（依赖 E-1 快照） | `lab/` | 算力工程 | 无 | 否 | 二 |
 
-**E-3 实现方式裁定（登记在案）**：目标 = 4 路并行生产。GIL 下纯 Python 计算开 4 线程无真加速（4 线程共用一个 CPU 核），预期实现 = `multiprocessing`（4 进程）。**开工前先 A/B 实测**：同一批 10 只，`threading` vs `multiprocessing` 各跑一遍，用 E1 数字定夺；若 threading 实测真有加速则用 threading。预期（待实测落账）：1.435s/只 ÷ 4 ≈ 0.36s/只，全市场 pass2 约 35 分钟。
+**E-3 实现方式裁定（登记在案）**：目标 = 4 路并行生产。GIL 下纯 Python 计算开 4 线程无真加速（4 线程共用一个 CPU 核），预期实现 = `multiprocessing`（4 进程）。**开工前先 A/B 实测**：同一批 10 只，`threading` vs `multiprocessing` 各跑一遍，用 E1 数字定夺；若 threading 实测真有加速则用 threading。预期（待实测落账）：1.435s/只 ÷ 4 ≈ 0.36s/只，全市场 pass2 约 35 分钟。**实测已落账（T-93，2026-12-04）**：sequential 29.22s（2.922s/只，全历史重放 + 等距抽样 10 只口径，与 T-87 的 1.435s/只 每日增量口径不可混比）；threading(4) 54.16s = **0.54x**（比顺序更慢，否决）；multiprocessing(4) 13.61s = **2.15x**（含 spawn / import / 池 pickle 固定开销，10 只样本下被放大）；三模式逐记录 **0 不一致**。**裁定：multiprocessing（Windows spawn）。** 全市场 5,913 只 pass2 墙钟待实现后实测。
 
 **三批次排期**：
 
