@@ -4,7 +4,7 @@
 >
 > **证据路径**：相对仓库根；`data/processed/**` 不入库（`.gitignore`），但可由 §9 的脚本重跑。
 >
-> 最近更新：2026-12-04（T-83 全 A 完成：36,743,068 条 / 5,913 只；T-84 Step 17 通过：57 键 0 违例 + 枢轴 0 错；T-01–T-84 已登记）
+> 最近更新：2026-12-14（T-85 v1.2 条款签署 + Service 60 键 / 110 tests 绿；T-86 全 A 回填 36,743,068 条 / 5,913 只 / 64.3GB 完成；T-01–T-86 已登记）
 
 ## 一、规则层（引擎与条文对齐）
 
@@ -96,7 +96,7 @@
 
 | T-59 | 2026-12-01 | arc-pinbar core.go 同步 11-28 勘误并复拍（用户授权"现在 A"） | 修改 `I:\arc-pinbar\internal\malf\core.go`：分形确认仍总记 lastFrac，抬点/hl+1/EvGuard 仅在守护点**严格越过**时（对齐 Python 正本 4.2.2A/L2；勘误前无条件 hl++，相等守护点多计 1）。`go vet ./...` 干净，malf 48 例 + kernel 39 例全绿（store 包 setup 失败系 Go 模块代理不可达，与本改动无关）。复拍：全历史 5 只 23,881 根逐日结构字段 **Go/Python 全部一致**，11-30 的 227 处 hl 差异清零。跨引擎互证闭合。 | 5 只 / 23,881 根 | `I:\arc-pinbar\internal\malf\core.go`（1 处分支内移）；`lab\godiff\`（README 补 12-01 结果）；`data\processed\gap_bars_20261130\go_after.json`；`docs\07-证据\11-…` §9.1 | arc-pinbar 侧 TODO.md T-MALF-SYNC-1，随其仓库提交；本仓库随本次提交 |
 
-## 四、O7 Service schema（v1.0 → v1.1，2026-12-01 → 12-02）
+## 四、O7 Service schema（v1.0 → v1.1 → v1.2，2026-12-01 → 12-14）
 
 | # | 日期 | 验证项 | 结论（可复算） | 产物 / 规模 / 备注 | 证据 | 状态 |
 |---|---|---|---|---|---|---|
@@ -125,7 +125,9 @@
 | T-82 | 2026-12-03 | R8（乙）+ R9（甲）落地 | R8：`malf/service.py` 大层死亡缺口改为 `last_dead["d"] in last_dead["newbars"]`，过渡期全程带旧波死亡根标志，与小层一致；R9：维持 `malf-service-v1.1`，不升版。测试 94→**96**（新增 R8 seed 24 大层用例 + 断点续传用例），全绿。314 smoke：685,500 条、57 键校验 0 违例、守护枢轴位置错 0；与 Step 16 smoke 逐字段对比仅 `ambiguous_intraday_event` 106 条不同，其余 56 键（除 run_id）全同 | 314 只 / 685,500 条 | `data/processed/o7_v11_smoke_r8_20261203/`、`.workbuddy/tmp/o7_v11_smoke_r8_20261203.log`、`tests/test_build_resume.py`；E1 | 完成 |
 | T-83 | 2026-12-03 → 12-04 | 断点续传 + 全 A 重跑 | `lab/build_service_history.py` 新增 `--limit` / `--resume`：pass2 每 symbol 落 `pass2_checkpoint.json`，中断后按字节截断续写，成功才原子替换。全 A run `o7_v11_full_r8_20261203` 于 2026-12-04 00:59:32 完成：**36,743,068 条 / 5,913 只 / 1990-12-19..2026-11-27 / 56.74GB**；`run_metadata.json` 计数一致，`resumed=false`，checkpoint 已清除 | 36,743,068 条 / 5,913 只 | `data/processed/o7_v11_full_r8_20261203/{wave_positions.jsonl,run_metadata.json}`、`.workbuddy/tmp/o7_v11_full_r8_20261203.log`；E1 | ✅ 完成 |
 | T-84 | 2026-12-04 | Step 17：全历史 57 键重校验 + 守护枢轴核对 | 57 键**通过**：`lines=36,743,068`、`metadata_record_count=36,743,068`、`count_match=true`、`violations=0`、1,773.9s；守护枢轴全历史核对**通过**：`active_guard_total=17,551,290`、`broken_guard_total=754,907`，位置错 0、`wrong_share=0.0`，无错例 | 36,743,068 条 / 18,306,197 个守护点 | `data/processed/o7_v11_full_r8_20261203/step14_revalidation.json`、`step17_pivot_audit.json`；E1 | ✅ 完成 |
+| T-85 | 2026-12-14 | Step 14–15：P32/P33/P34 三派生读数条款签署 + Service v1.2 实现 | P32 `prior_dir`（transition 态 = `old_direction`，其余 null）、P33 `beyond_frame`（小层 ∧ `layer_relation=="same"` ∧ 小层活 ⇒ `!small_below_big_high`，其余 null）、P34 `box_type`（有 `consolidation_span` 时 `==1`→闪破、否则盘整；无则 null，甲口径）。`malf/service.py`：`WAVE_POSITION_KEYS` 57→60（实测 `len()`=60）、`SERVICE_VERSION`/`SCHEMA_VERSION` 升 `v1.2`、新增 `_apply_derived()`、`validate_wave_position()` 新增 10 项合约检查。`tests/test_service.py` 新增 `TestSchemaV12`（60 键断言）+ `TestV12DerivedFields`（14 例）。`python -m unittest discover -s tests -q` **110 tests OK**（6.985s，2026-12-14 本机实测）。零引擎改动，`core_rule_version` / `lifespan_rule_version` 未动 | 60 键 / 110 tests | `malf/service.py`、`tests/test_service.py`、`docs/05-权威/MALF增强版v3.1A股权威定义-2026-12-03.md`（§4.3.5 派生读数行、§4.2.10 版本注册表 v1.2）、`docs/07-证据/20-2026-12-14交接-v3.1最终修订规格.md`；E1 | ✅ 完成（commit `17ba19b`） |
+| T-86 | 2026-12-14 | Step 16–17：v1.2 全 A 回填 + 三字段验证 | `python lab/backfill_v12.py`（读 v1.1 JSONL → 派生三字段 → 原子 rename 写新 JSONL，升版本号），run `o7_v12_backfill_20261214`：**36,743,068 条 / 5,913 只 / 60 键 / 64,277.70MB / 33.1 分钟**，记录数与来源 run `o7_v11_full_r8_20261203` 完全一致。前 100 万条抽验：P32 transition **151,758 条全部 = `old_direction`，mismatch=0**；P33 小层活且同向 **257,738 条，True 占 67.6%**（逐根口径）；P34 有 `consolidation_span` 的 **29,186 条，flash 率 0%**。**P34=0% 是结构性结果，非缺陷**：P20 机制下盘整成立至少 2 根，`consolidation_span` 最小值 2，`==1` 不可能出现 ⇒ 该字段当前恒为"盘整"、不提供信息；精确口径（乙口径，引擎新增 `consolidation_birth_bar`）已挂起为研究型变更。与 v3.2 的 flash 46.4% / beyond_frame 28.2% **口径不同、不可直接比** | 36,743,068 条 / 5,913 只 | `data/processed/o7_v12_backfill_20261214/wave_positions.jsonl`、`run_metadata.json`（本地，不入库）、`lab/backfill_v12.py`、`docs/07-证据/21-2026-12-14交接-v1.2回填完成.md`；E1 | ✅ 完成（commit `17ba19b`） |
 
 ---
 
-**当前未闭合项**：见 `TODO.md` §三·补-2（IN-1 / IN-3–IN-6）与 V-08–V-10。V-01 已撤销；V-02–V-07 已闭合；R8/R9 已落地；R7 全 A + Step 17 已完成。
+**当前未闭合项**：见 `TODO.md` §三·补-2（IN-1 / IN-3–IN-6）与 V-08–V-10；P34 乙口径（引擎新增 `consolidation_birth_bar`，研究型变更）挂起。V-01 已撤销；V-02–V-07 已闭合；R8/R9 已落地；R7 全 A + Step 17 已完成；v1.2 三字段回填已完成（其甲口径下 `box_type` 恒为"盘整"、不提供信息）。
