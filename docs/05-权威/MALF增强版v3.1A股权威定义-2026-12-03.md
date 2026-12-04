@@ -699,8 +699,8 @@ flowchart TD
 | `core_event_ordering_version` | `core-event-order-v1` | 事件顺序变化时递增 |
 | `price_compare_policy` | `hfq_x100_halfup_v1` | 价格比较域变化时递增 |
 | `sample_version` | `input-defined-v1` | 输入样本定义变化时变更；不得改变既有 expanding-pool 计算 |
-| `service_version` | `malf-service-v1.1` | Service 接口语义或发布约定变化时递增（2026-12-01 v1.0→v1.1：双候选、活波段守护点 / 进度极值、rank 注入、A3 守护枢轴修正；规则版本不变） |
-| `schema_version` | `wave-position-v1.1` | 字段、类型、枚举或键约定变化时递增（v1.0 46 键 → v1.1 57 键：−2 旧候选标量，+4 守护点 / 进度极值，+9 双候选 + 计数） |
+| `service_version` | `malf-service-v1.2` | Service 接口语义或发布约定变化时递增（2026-12-01 v1.0→v1.1：双候选、活波段守护点 / 进度极值、rank 注入、A3 守护枢轴修正；2026-12-14 v1.1→v1.2：P32 prior_dir + P33 beyond_frame + P34 box_type） |
+| `schema_version` | `wave-position-v1.2` | 字段、类型、枚举或键约定变化时递增（v1.0 46 键 → v1.1 57 键：−2 旧候选标量，+4 守护点 / 进度极值，+9 双候选 + 计数；v1.1 57 键 → v1.2 60 键：+3 派生读数 prior_dir / beyond_frame / box_type） |
 
 语义规则变化至少递增对应规则版本；
 仅 schema 字段、类型、枚举或自然键变化时递增 `schema_version` 与 `service_version`；
@@ -709,7 +709,7 @@ flowchart TD
 
 【本轮更新】下表按 `malf/service.py`（v1.1）已实现并由 `tests/test_service.py` 验证的字段状态标注；"已交付"限于单标的 JSONL schema，全历史运行状态见 `07-证据/`。
 
-| 字段组 | 当前交付状态（v1.1） |
+| 字段组 | 当前交付状态（v1.2） |
 | --- | --- |
 | `symbol`, `timeframe`, `bar_dt`, `layer`, `wave_id` | 已交付；`layer` 为 `small` / `big`，`timeframe` 为 `D1`；ID 确定性生成 |
 | `system_state`, `wave_core_state`, `direction`, `old_wave_id`, `old_direction`, `break_dt` | 已交付；过渡记录保留旧方向，过渡态 `wave_core_state` 为 null |
@@ -720,10 +720,11 @@ flowchart TD
 | `new_count`, `no_new_span`, `wave_age`, `hl_count`, `phase` | 已交付；沿用 Core 快照值 |
 | `update_rank`, `stagnation_rank` | 已交付（2026-12-01）：调用方提供全市场已死波段分位池时按 4.3.3 填充（同级别、同方向、死亡日 ≤ 当日，池 < 30 为 null）；不提供时为 null。池含标的自身已死波段（现行口径） |
 | `layer_relation`, `small_below_big_high`, `gap_bars`, `ambiguous_intraday_event` | 已交付；无 calendar 时 `gap_bars` 为 null，calendar 只作审计不改变结构字段 |
+| `prior_dir`, `beyond_frame`, `box_type` | 已交付（v1.2，2026-12-14，P32/P33/P34）：三字段全为派生，无引擎改动；`prior_dir` = 过渡区 `old_direction`；`beyond_frame` = `small` 层 `layer_relation=="same"` 活波段时 `!small_below_big_high`；`box_type`（甲口径）= `consolidation_span == 1` → `"闪破"`，否则 `"盘整"`，无 `consolidation_span` 则 null |
 | `core_rule_version`, `lifespan_rule_version`, `pivot_detection_rule_version`, `core_event_ordering_version`, `price_compare_policy`, `sample_version`, `service_version`, `schema_version`, `source_run_id`, `run_id` | 已交付并按 §4.2.10 注册；两个 run ID 必须由调用方提供 |
 | `open_transition_id` | 不属于当前 canonical schema；不输出 |
 
-全历史 Service JSONL：v1.0 已于 2026-12-01 首次全量发布（36,743,068 条，`07-证据/15`）；v1.1 全历史带 rank 的发布与验收记录见 `07-证据/` 对应条目。
+全历史 Service JSONL：v1.0 已于 2026-12-01 首次全量发布（36,743,068 条，`07-证据/15`）；v1.1 全历史带 rank 的发布与验收记录见 `07-证据/` 对应条目；v1.2 全历史回填见 `07-证据/` v1.2 条目（`lab/backfill_v12.py`）。
 
 ### 4.3 Lifespan：统计层
 
@@ -968,6 +969,7 @@ percentile_rank(x, sample) = count(x_i < x) / N
 | 统计 | new_count, no_new_span, wave_age, transition_span, update_rank, stagnation_rank |
 | 出生描述 | birth_type, consolidation_span, void_count |
 | 两层关系与审计 | hl_count, phase, layer_relation, small_below_big_high, gap_bars, ambiguous_intraday_event |
+| 派生读数（v1.2，2026-12-14） | prior_dir（P32）, beyond_frame（P33）, box_type（P34，甲口径） |
 | 版本与运行 | core_rule_version, lifespan_rule_version, pivot_detection_rule_version, core_event_ordering_version, price_compare_policy, sample_version, service_version, schema_version, source_run_id, run_id |
 
 `layer` 严格取 `small` 或 `big`；`timeframe` 当前严格取 `D1`。
@@ -1730,7 +1732,7 @@ flowchart TD
 
 ## 7. 待裁决清单
 
-##### 一句话：P1–P31 全部已签；本表留档备查。
+##### 一句话：P1–P34 全部已签；本表留档备查。
 
 **本稿全部条目已于 2026-11-26 由用户签署落盘（含 P22–P25 四项收尾裁决），无遗留待裁决项。**
 2026-11-27 外审后追加 P26（已签）与 P28（已裁决并落盘）；同日系统审查后追加 P29、P30（已裁决并落盘）。
@@ -1770,6 +1772,9 @@ P27（取整临界分歧做常规统计）不签，不入表。
 | P29 | 未推进时长的职责：v1.0 把它定为 "停滞坐标"，本稿里一段上涨中间的停顿在小波段层被记成 "死亡 + 过渡 + 同向重生" | 推演三个选项：甲 写明分工，规则不动；乙 同向重生接着数，过了前顶才归 0（全市场 106,126 条小波段读数变长，临终未推进中位 4 → 7 根）；丙 什么都不写 | **已裁决（2026-11-27）：甲，写明分工。** 小波段的命看小波段自己的未推进时长，大波段的命看大波段自己的未推进时长加回调小波段的只数；同向重生归零留在小波段层 | 见 4.6.8 第一部分 |
 | P30 | 几个读数怎么综合配合：此前两层分开采样，没有同层合看，也没有跨层合看；守护序列两层都没输出 | 四个选项：甲 两层并排输出；乙 甲 + 每层三态 + 两层关系；丙 建联合分位池；丁 加权成一个分 | **已裁决（2026-11-27）：乙。** 两层快照都带 `hl_count` 与 `phase`，`layer_relation` 给四格关系和 "过没过大波段前高"。只描述位置，不打分；两个分位不变。引擎已改，测试 30 例，全市场重跑，旧读数逐点不变 | 见 4.6.8、O7 字段表 |
 | P31 | 同根推进 + 击穿那根的临终未推进时长：小波段层冻 0（先记后死），大波段层取前一根快照值，两层口径不一致；P24 只写了后一种 | 甲 两层都冻 0（贴 O2/P15 d"先记后死"：这根确实是新高 K 线，"距上一根新高" 就是 0）；乙 两层都取前一根（小波段 4,033 条样本变，且与先记后死相悖） | **已裁决（2026-11-28）：甲。** 大波段改为同根推进 + 击穿冻 0（`malf/core.py big_final_span`），波及全市场 117/321 条、314 只 8/22 条；推进分位不变，停滞分位微动（≤0.7 个百分点，§10）。测试补 4 例（36 → 40） | 见 4.3.1、P24 补注 |
+| P32 | 过渡来向（prior_dir）：用户指出"涨后盘整 / 跌后盘整"语义上有区分价值；现行 `transition` 态不带方向标签 | 直接派生：`prior_dir = old_direction`（transition 时非 null；其余 null）；不改出生判定，不改枚举，不改引擎 | **已裁决（2026-12-14）：** 甲口径（派生），零引擎改动。`prior_dir = old_direction` for transition，其余 null。Service v1.1 → v1.2，schema 57 键 → 60 键。110 tests 绿，685,500 条 smoke 验证全通过 | 见 4.3.5、4.2.10 |
+| P33 | 两层突破状态（beyond_frame）：v3.2 实测 beyond_frame（突破进入大波段前高区域）仅 28.2%，v3.1 现有字段 `small_below_big_high` 是其反面 | 映射：`layer=="small" and layer_relation=="same" and wave_core_state=="alive"` 时 `beyond_frame = !small_below_big_high`；其余 null。不改引擎 | **已裁决（2026-12-14）：** 甲口径（派生）。smoke 314 只实测：beyond_frame=True 占小层活波段同向存活日 69.2%（v3.1 逐根口径，与 v3.2 死亡时定值口径不同，不可直接比较）。110 tests 绿 | 见 4.3.5、`small_below_big_high`（4.6.8） |
+| P34 | 盘整类型（box_type，甲口径）：v3.2 发现已突破盘整里 46.4% 是 flash（成立根即突破根）；v3.1 无逐根态势机，无法精确复现 flash 判定 | 甲口径（近似）：`consolidation_span == 1 → "闪破"`，否则 `"盘整"`，无 consolidation_span 则 null。乙口径（精确）需改引擎，挂起待后续。甲口径不精确，P20 机制下 consolidation_span 实际最小值为 2，全市场甲口径 flash 率 = 0% | **已裁决（2026-12-14）：** 甲口径落地；乙口径研究型变更，不在本批。110 tests 绿（含 consolidation_span==1 直接构造验证）。实跑发现甲口径 flash 率为 0%，与 v3.2 46.4% 不可比（口径不同，记录在案不引用） | 见 4.3.5；乙口径挂起 |
 
 ### 7.1 历史编号承载状态（U-01）
 

@@ -307,12 +307,12 @@ class TestRunMetadataStreamingMinMax(unittest.TestCase):
             self.assertEqual(symbols, ["A", "B"])
 
 
-class TestSchemaV11(unittest.TestCase):
-    """schema v1.1（2026-12-01 裁决：B1 正名四字段、B3 双候选平铺、rank 注入）。"""
+class TestSchemaV12(unittest.TestCase):
+    """schema v1.2（P32/P33/P34：prior_dir / beyond_frame / box_type 新增三字段）。"""
 
     def test_keys_count_and_old_scalars_removed(self):
-        self.assertEqual(len(WAVE_POSITION_KEYS), 57)
-        self.assertEqual(len(set(WAVE_POSITION_KEYS)), 57)
+        self.assertEqual(len(WAVE_POSITION_KEYS), 60)
+        self.assertEqual(len(set(WAVE_POSITION_KEYS)), 60)
         for old in ("active_candidate_guard_pivot_id", "active_candidate_direction"):
             self.assertNotIn(old, WAVE_POSITION_KEYS)
         for new in ("active_guard_pivot_id", "active_guard_price",
@@ -549,7 +549,7 @@ class TestRankInjection(unittest.TestCase):
                 with open(os.path.join(output_dir, "run_metadata.json"), encoding="utf-8") as stream:
                     metadata = json.load(stream)
                 self.assertEqual(metadata["rank_injected"], want)
-                self.assertEqual(metadata["schema_version"], "wave-position-v1.1")
+                self.assertEqual(metadata["schema_version"], "wave-position-v1.2")
                 with open(os.path.join(output_dir, "wave_positions.jsonl"), encoding="utf-8") as stream:
                     ranks = [json.loads(line)["update_rank"] for line in stream]
                 if want:
@@ -818,3 +818,135 @@ class TestStep16FieldCoverage(unittest.TestCase):
         self.assertTrue(big_true, "seed 24 should contain an ambiguous big death")
         for key, values in groups.items():
             self.assertEqual(len(values), 1, (key, values))
+
+
+class TestV12DerivedFields(unittest.TestCase):
+    """P32 prior_dir / P33 beyond_frame / P34 box_type（v1.2 新增三字段）。"""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.records = build_wave_positions(
+            SYMBOL, walk(seed=3, n=400), source_run_id=SOURCE_RUN, run_id=RUN)
+
+    # ── P32 prior_dir ──────────────────────────────────────────────────────
+    def test_prior_dir_on_transition(self):
+        """transition 记录 prior_dir == old_direction，且非 null。"""
+        transitions = [r for r in self.records if r["system_state"] == "transition"]
+        self.assertTrue(transitions, "need at least one transition record")
+        for r in transitions:
+            self.assertIn(r["prior_dir"], ("UP", "DN"),
+                          (r["layer"], r["bar_dt"]))
+            self.assertEqual(r["prior_dir"], r["old_direction"],
+                             (r["layer"], r["bar_dt"]))
+
+    def test_prior_dir_null_on_non_transition(self):
+        """非 transition 记录 prior_dir 为 null。"""
+        for r in self.records:
+            if r["system_state"] != "transition":
+                self.assertIsNone(r["prior_dir"],
+                                  (r["system_state"], r["layer"], r["bar_dt"]))
+
+    # ── P33 beyond_frame ───────────────────────────────────────────────────
+    def test_beyond_frame_on_small_alive_same(self):
+        """layer=small, layer_relation=same, alive → beyond_frame = !small_below_big_high。"""
+        targets = [r for r in self.records
+                   if r["layer"] == "small"
+                   and r["layer_relation"] == "same"
+                   and r["wave_core_state"] == "alive"]
+        self.assertTrue(targets, "need at least one small/alive/same record")
+        for r in targets:
+            self.assertIsNotNone(r["beyond_frame"], (r["bar_dt"],))
+            self.assertIsInstance(r["beyond_frame"], bool)
+            self.assertEqual(r["beyond_frame"], not r["small_below_big_high"],
+                             (r["bar_dt"], r["small_below_big_high"]))
+
+    def test_beyond_frame_null_outside_context(self):
+        """其余记录 beyond_frame 为 null。"""
+        for r in self.records:
+            in_context = (r["layer"] == "small"
+                          and r["layer_relation"] == "same"
+                          and r["wave_core_state"] == "alive")
+            if not in_context:
+                self.assertIsNone(r["beyond_frame"],
+                                  (r["layer"], r["layer_relation"],
+                                   r["wave_core_state"], r["bar_dt"]))
+
+    def test_beyond_frame_matches_both_values(self):
+        """全量里 beyond_frame 应同时出现 True 和 False（否则映射逻辑可能是常量）。"""
+        vals = {r["beyond_frame"] for r in self.records if r["beyond_frame"] is not None}
+        self.assertIn(True, vals, "expected at least one beyond_frame=True")
+        self.assertIn(False, vals, "expected at least one beyond_frame=False")
+
+    # ── P34 box_type ───────────────────────────────────────────────────────
+    def test_box_type_set_iff_consolidation_span(self):
+        """box_type 有值当且仅当 consolidation_span 有值。"""
+        for r in self.records:
+            cs = r["consolidation_span"]
+            bt = r["box_type"]
+            if cs is not None:
+                self.assertIn(bt, ("闪破", "盘整"),
+                              (r["layer"], r["bar_dt"], cs))
+            else:
+                self.assertIsNone(bt, (r["layer"], r["bar_dt"]))
+
+    def test_box_type_flash_iff_span_one(self):
+        """consolidation_span == 1 → 闪破；> 1 → 盘整。"""
+        for r in self.records:
+            cs = r["consolidation_span"]
+            if cs is None:
+                continue
+            if cs == 1:
+                self.assertEqual(r["box_type"], "闪破", (r["bar_dt"], cs))
+            else:
+                self.assertEqual(r["box_type"], "盘整", (r["bar_dt"], cs))
+
+    def test_box_type_flash_via_direct_record(self):
+        """consolidation_span == 1 の 레코드를 직접 구성해서 box_type = '闪破' 확인
+        （甲 기준: consolidation_span == 1 → '闪破'）。"""
+        base = next(r for r in self.records if r["consolidation_span"] is not None)
+        flash_record = dict(base, consolidation_span=1, box_type="闪破")
+        self.assertTrue(validate_wave_position(flash_record))
+
+    # ── validator rejects bad values ───────────────────────────────────────
+    def test_validator_rejects_prior_dir_mismatch(self):
+        """prior_dir ≠ old_direction → 拒绝。"""
+        t = next(r for r in self.records if r["system_state"] == "transition")
+        bad_dir = "DN" if t["old_direction"] == "UP" else "UP"
+        with self.assertRaises(ValueError):
+            validate_wave_position(dict(t, prior_dir=bad_dir))
+
+    def test_validator_rejects_prior_dir_on_alive(self):
+        """alive 记录 prior_dir 非 null → 拒绝。"""
+        a = next(r for r in self.records if r["system_state"] == "up_alive")
+        with self.assertRaises(ValueError):
+            validate_wave_position(dict(a, prior_dir="UP"))
+
+    def test_validator_rejects_beyond_frame_wrong_value(self):
+        """beyond_frame 值与 small_below_big_high 不互反 → 拒绝。"""
+        targets = [r for r in self.records
+                   if r["layer"] == "small"
+                   and r["layer_relation"] == "same"
+                   and r["wave_core_state"] == "alive"]
+        r = targets[0]
+        bad_beyond = r["small_below_big_high"]  # == small_below_big_high, not negated
+        with self.assertRaises(ValueError):
+            validate_wave_position(dict(r, beyond_frame=bad_beyond))
+
+    def test_validator_rejects_beyond_frame_on_big_layer(self):
+        """大层记录 beyond_frame 非 null → 拒绝。"""
+        b = next(r for r in self.records if r["layer"] == "big"
+                 and r["wave_core_state"] == "alive")
+        with self.assertRaises(ValueError):
+            validate_wave_position(dict(b, beyond_frame=True))
+
+    def test_validator_rejects_box_type_without_span(self):
+        """consolidation_span == null 但 box_type 有值 → 拒绝。"""
+        r = next(r for r in self.records if r["consolidation_span"] is None)
+        with self.assertRaises(ValueError):
+            validate_wave_position(dict(r, box_type="盘整"))
+
+    def test_validator_rejects_invalid_box_type_value(self):
+        """consolidation_span 非 null 但 box_type 为非法值 → 拒绝。"""
+        r = next(r for r in self.records if r["consolidation_span"] is not None)
+        with self.assertRaises(ValueError):
+            validate_wave_position(dict(r, box_type="unknown"))

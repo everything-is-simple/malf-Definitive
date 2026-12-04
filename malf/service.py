@@ -31,8 +31,8 @@ PIVOT_DETECTION_RULE_VERSION = "fractal_k2_v1.0"
 CORE_EVENT_ORDERING_VERSION = "core-event-order-v1"
 PRICE_COMPARE_POLICY = "hfq_x100_halfup_v1"
 DEFAULT_SAMPLE_VERSION = "input-defined-v1"
-SERVICE_VERSION = "malf-service-v1.1"
-SCHEMA_VERSION = "wave-position-v1.1"
+SERVICE_VERSION = "malf-service-v1.2"
+SCHEMA_VERSION = "wave-position-v1.2"
 
 # bar_dt 合法格式：真实数据为 ISO 日期；合成测试夹具另用两种确定性标签
 #（YYYY-NNN 随机游走、golden fixture 的 dNN）。显式枚举，垃圾字符串一律拒。
@@ -69,11 +69,19 @@ WAVE_POSITION_KEYS = (
     "birth_type", "consolidation_span", "void_count",
     "hl_count", "phase", "layer_relation", "small_below_big_high",
     "gap_bars", "ambiguous_intraday_event",
+    # P32（v1.2）：过渡来向（派生自 old_direction）
+    "prior_dir",
+    # P33（v1.2）：小波段是否突破大波段前高（派生自 small_below_big_high，layer_relation == "same" 时有效）
+    "beyond_frame",
+    # P34（v1.2）：盘整类型（甲口径：consolidation_span == 1 → "闪破"，否则 "盘整"，无则 null）
+    "box_type",
     "core_rule_version", "lifespan_rule_version",
     "pivot_detection_rule_version", "core_event_ordering_version",
     "price_compare_policy", "sample_version", "service_version",
     "schema_version", "source_run_id", "run_id",
 )
+
+BOX_TYPES = frozenset({"闪破", "盘整"})
 
 FORBIDDEN_FIELDS = frozenset({
     "buy", "sell", "weight", "order", "position", "position_size",
@@ -186,6 +194,27 @@ def _apply_common(record, relation, gap_bars):
     record["small_below_big_high"] = relation["small_below_big_high"]
     record["gap_bars"] = gap_bars
 
+def _apply_derived(record):
+    """P32/P33/P34（v1.2）：三个派生字段，所有记录均需调用，调用须在 _apply_common 之后。"""
+    # P32 prior_dir：过渡区记录报旧波段方向，其他态为 null
+    if record["system_state"] == "transition":
+        record["prior_dir"] = record["old_direction"]
+    # else: stays None (set by _empty_record)
+
+    # P33 beyond_frame：仅小层、layer_relation=="same"、wave_core_state=="alive" 时有意义
+    if (record["layer"] == "small"
+            and record["layer_relation"] == "same"
+            and record["wave_core_state"] == "alive"):
+        below = record["small_below_big_high"]
+        record["beyond_frame"] = (not below) if below is not None else None
+    # else: stays None
+
+    # P34 box_type（甲口径）：有 consolidation_span 的出生记录，==1 → 闪破，否则 → 盘整
+    cs = record["consolidation_span"]
+    if cs is not None:
+        record["box_type"] = "闪破" if cs == 1 else "盘整"
+    # else: stays None
+
 
 def _small_wave_context(events, symbol, timeframe):
     births = {}
@@ -263,6 +292,7 @@ def _small_record(base, trace, snap, births, deaths, i, dates, symbol, timeframe
             record["old_direction"] = prior[0]["dir"] if prior is not None else None
             record["break_dt"] = dates[prior[0]["i"]] if prior is not None else None
         _apply_common(record, relation, gap_bars)
+        _apply_derived(record)
         return record
 
     transition = trace["transition"]
@@ -283,6 +313,7 @@ def _small_record(base, trace, snap, births, deaths, i, dates, symbol, timeframe
         record["ambiguous_intraday_event"] = bool(transition.get("ambig"))
     _apply_candidates(record, trace["candidates"], symbol, timeframe)
     _apply_common(record, relation, gap_bars)
+    _apply_derived(record)
     return record
 
 
@@ -400,6 +431,7 @@ def _big_record(base, snap, waves, small_trace, small_events, i, dates, symbol, 
         record.update(new_count=snap["n"], no_new_span=snap["no_new_span"],
                       wave_age=snap["wave_age"], hl_count=snap["hl_count"], phase=snap["phase"])
         _apply_common(record, relation, gap_bars)
+        _apply_derived(record)
         return record
 
     dead = next((w for w in waves if w.get("d") == i), None)
@@ -454,6 +486,7 @@ def _big_record(base, snap, waves, small_trace, small_events, i, dates, symbol, 
     # 调用方传入的是本根的小层 trace 条目（small_trace[i]）。
     _apply_candidates(record, small_trace["candidates"], symbol, timeframe)
     _apply_common(record, relation, gap_bars)
+    _apply_derived(record)
     return record
 
 
@@ -734,6 +767,36 @@ def validate_wave_position(record):
                       "transition_boundary_high", "transition_boundary_low"):
             if record[field] is not None:
                 raise ValueError("alive record must not carry transition trace: %s" % field)
+    # P32 prior_dir：transition 时 = old_direction（非 null）；其他态 null
+    prior_dir = record["prior_dir"]
+    if record["system_state"] == "transition":
+        if prior_dir not in DIRECTIONS:
+            raise ValueError("prior_dir must be UP or DN for transition records")
+        if prior_dir != record["old_direction"]:
+            raise ValueError("prior_dir must equal old_direction")
+    elif prior_dir is not None:
+        raise ValueError("prior_dir must be null for non-transition records")
+    # P33 beyond_frame：小层 layer_relation=="same" 且活波段时非 null 且 == !small_below_big_high；其余 null
+    beyond = record["beyond_frame"]
+    if (record["layer"] == "small"
+            and record["layer_relation"] == "same"
+            and record["wave_core_state"] == "alive"):
+        if beyond is None:
+            raise ValueError("beyond_frame must be non-null for small alive same-layer records")
+        if not isinstance(beyond, bool):
+            raise ValueError("beyond_frame must be boolean")
+        below = record["small_below_big_high"]
+        if below is not None and beyond != (not below):
+            raise ValueError("beyond_frame must equal !small_below_big_high")
+    elif beyond is not None:
+        raise ValueError("beyond_frame must be null outside small/alive/same context")
+    # P34 box_type：有 consolidation_span 时非 null 且值在 BOX_TYPES；无则 null
+    box = record["box_type"]
+    if record["consolidation_span"] is not None:
+        if box not in BOX_TYPES:
+            raise ValueError("box_type must be '闪破' or '盘整' when consolidation_span is set")
+    elif box is not None:
+        raise ValueError("box_type must be null when consolidation_span is null")
     return True
 
 
