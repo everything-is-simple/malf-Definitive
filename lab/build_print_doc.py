@@ -393,12 +393,13 @@ for t in front:
     if t[0] == 'table':
         info_rows = t[2]
         break
-quote = next((t[2] for t in front if t[0] == 'quote'), '')
+quotes = [t[2] for t in front if t[0] == 'quote']
 o.append('<section class="cover"><h1>%s</h1><div class="sub">%s</div>' % (DOC_TITLE, args.sub))
 if info_rows:
     o.append(render_table(info_rows))
-if quote:
-    o.append('<div class="warn">%s</div>' % inline(quote))
+if quotes:
+    # 封面警示框收录卷首全部引言（此前只取第一条，其余被静默丢弃）
+    o.append('<div class="warn">%s</div>' % '<br>'.join(inline(q) for q in quotes))
 o.append('<div class="gen">打印版由 %s 的 md 生成（%s 生成）。%s<br>格式：A4；每个大章节独立起页并附本章索引；全文索引见下一页。</div></section>'
          % (os.path.basename(SRC), TODAY, args.note))
 
