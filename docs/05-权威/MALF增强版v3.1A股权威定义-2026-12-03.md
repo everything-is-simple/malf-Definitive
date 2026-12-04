@@ -699,17 +699,17 @@ flowchart TD
 | `core_event_ordering_version` | `core-event-order-v1` | 事件顺序变化时递增 |
 | `price_compare_policy` | `hfq_x100_halfup_v1` | 价格比较域变化时递增 |
 | `sample_version` | `input-defined-v1` | 输入样本定义变化时变更；不得改变既有 expanding-pool 计算 |
-| `service_version` | `malf-service-v1.2` | Service 接口语义或发布约定变化时递增（2026-12-01 v1.0→v1.1：双候选、活波段守护点 / 进度极值、rank 注入、A3 守护枢轴修正；2026-12-14 v1.1→v1.2：P32 prior_dir + P33 beyond_frame + P34 box_type） |
-| `schema_version` | `wave-position-v1.2` | 字段、类型、枚举或键约定变化时递增（v1.0 46 键 → v1.1 57 键：−2 旧候选标量，+4 守护点 / 进度极值，+9 双候选 + 计数；v1.1 57 键 → v1.2 60 键：+3 派生读数 prior_dir / beyond_frame / box_type） |
+| `service_version` | `malf-service-v1.3` | Service 接口语义或发布约定变化时递增（2026-12-01 v1.0→v1.1：双候选、活波段守护点 / 进度极值、rank 注入、A3 守护枢轴修正；2026-12-04 v1.1→v1.2：P32 prior_dir + P33 beyond_frame + P34 box_type；2026-12-04 v1.2→v1.3：P34 乙口径 + 新增 consolidation_birth_bar） |
+| `schema_version` | `wave-position-v1.3` | 字段、类型、枚举或键约定变化时递增（v1.0 46 键 → v1.1 57 键：−2 旧候选标量，+4 守护点 / 进度极值，+9 双候选 + 计数；v1.1 57 键 → v1.2 60 键：+3 派生读数 prior_dir / beyond_frame / box_type；v1.2 60 键 → v1.3 61 键：+consolidation_birth_bar，box_type 改乙口径） |
 
 语义规则变化至少递增对应规则版本；
 仅 schema 字段、类型、枚举或自然键变化时递增 `schema_version` 与 `service_version`；
 仅输入数据或其覆盖范围变化时变更 `source_run_id`。
 同一运行不得混用注册值。
 
-【本轮更新】下表按 `malf/service.py`（v1.1）已实现并由 `tests/test_service.py` 验证的字段状态标注；"已交付"限于单标的 JSONL schema，全历史运行状态见 `07-证据/`。
+【本轮更新】下表按 `malf/service.py`（v1.3）已实现并由 `tests/test_service.py` 验证的字段状态标注；"已交付"限于单标的 JSONL schema，全历史运行状态见 `07-证据/`。
 
-| 字段组 | 当前交付状态（v1.2） |
+| 字段组 | 当前交付状态（v1.3） |
 | --- | --- |
 | `symbol`, `timeframe`, `bar_dt`, `layer`, `wave_id` | 已交付；`layer` 为 `small` / `big`，`timeframe` 为 `D1`；ID 确定性生成 |
 | `system_state`, `wave_core_state`, `direction`, `old_wave_id`, `old_direction`, `break_dt` | 已交付；过渡记录保留旧方向，过渡态 `wave_core_state` 为 null |
@@ -720,11 +720,11 @@ flowchart TD
 | `new_count`, `no_new_span`, `wave_age`, `hl_count`, `phase` | 已交付；沿用 Core 快照值 |
 | `update_rank`, `stagnation_rank` | 已交付（2026-12-01）：调用方提供全市场已死波段分位池时按 4.3.3 填充（同级别、同方向、死亡日 ≤ 当日，池 < 30 为 null）；不提供时为 null。池含标的自身已死波段（现行口径） |
 | `layer_relation`, `small_below_big_high`, `gap_bars`, `ambiguous_intraday_event` | 已交付；无 calendar 时 `gap_bars` 为 null，calendar 只作审计不改变结构字段 |
-| `prior_dir`, `beyond_frame`, `box_type` | 已交付（v1.2，2026-12-14，P32/P33/P34）：三字段全为派生，无引擎改动；`prior_dir` = 过渡区 `old_direction`；`beyond_frame` = `small` 层 `layer_relation=="same"` 活波段时 `!small_below_big_high`；`box_type`（甲口径）= `consolidation_span == 1` → `"闪破"`，否则 `"盘整"`，无 `consolidation_span` 则 null |
+| `prior_dir`, `beyond_frame`, `box_type`, `consolidation_birth_bar` | 已交付（v1.3，2026-12-04，P32/P33/P34）：全为派生，无引擎改动；`prior_dir` = 过渡区 `old_direction`；`beyond_frame` = `small` 层 `layer_relation=="same"` 活波段时 `!small_below_big_high`；`consolidation_birth_bar` = 盘整成立根 bar 计数（0 起 index；小层出生 = Core `zone[1]`，大层出生 = 来源小层 `zone[1]`），仅出生记录非 null；`box_type`（乙口径，P34 已裁决 2026-12-04）= 出生根紧邻成立根（出生根 == `consolidation_birth_bar` + 1）→ `"闪破"`，否则 `"盘整"`，非出生记录 null |
 | `core_rule_version`, `lifespan_rule_version`, `pivot_detection_rule_version`, `core_event_ordering_version`, `price_compare_policy`, `sample_version`, `service_version`, `schema_version`, `source_run_id`, `run_id` | 已交付并按 §4.2.10 注册；两个 run ID 必须由调用方提供 |
 | `open_transition_id` | 不属于当前 canonical schema；不输出 |
 
-全历史 Service JSONL：v1.0 已于 2026-12-01 首次全量发布（36,743,068 条，`07-证据/15`）；v1.1 全历史带 rank 的发布与验收记录见 `07-证据/` 对应条目；v1.2 全历史回填见 `07-证据/` v1.2 条目（`lab/backfill_v12.py`）。
+全历史 Service JSONL：v1.0 已于 2026-12-01 首次全量发布（36,743,068 条，`07-证据/15`）；v1.1 全历史带 rank 的发布与验收记录见 `07-证据/` 对应条目；v1.2 全历史回填见 `07-证据/` v1.2 条目（`lab/backfill_v12.py`）；v1.3 全历史重跑（P34 乙口径 + `consolidation_birth_bar`，run `o7_v13_full_history_20261204`，36,743,068 条 0 违例）见 TASK-LOG T-89/T-90 与该 run 目录验收记录。
 
 ### 4.3 Lifespan：统计层
 
@@ -948,11 +948,22 @@ percentile_rank(x, sample) = count(x_i < x) / N
 | `birth_type` | initial / same_direction_after_break / opposite_direction_after_break |
 | `transition_span` | 击穿到新波段出生经过的 bar 数 |
 | `consolidation_span` | 盘整区几根（低点到停顿那根）。【已裁决（2026-11-26）】替代 v1.4 的 `candidate_wait_span` |
+| `consolidation_birth_bar` | 盘整成立根的 bar 计数（0 起 index，同 Core `zone` 坐标系）；小层出生 = Core `zone[1]`，大层出生 = 来源小层 `zone[1]`，非出生记录为 null。【已裁决（2026-12-04）】P34 乙口径新增 |
 | `void_count` | 盘整作废重来的次数。【已裁决（2026-11-26）】替代 `candidate_replacement_count`：盘整机制下没有候选替换，只有作废重来 |
 
 【已裁决（2026-11-26，岔路 2）】v1.4 的 `candidate_wait_span`、`candidate_replacement_count`、`confirmation_distance_abs` / `_pct` 三个字段不再输出：
 出生条件改成 "上破盘整高值" 后，候选等待、候选替换、确认距离都没有对应物。
 过渡区双边界（D12、D13）保留，只作审计。
+
+【P34 乙｜已裁决（2026-12-04）】盘整型出生分两类：
+
+- **闪破（flash）**：盘整成立后一根即突破——出生根 bar 计数 == `consolidation_birth_bar` + 1。
+- **盘整（consolidation）**：盘整成立后两根或更多根才出生——出生根 bar 计数 >= `consolidation_birth_bar` + 2。
+
+`box_type` 仅在出生记录上取值 `"闪破"` / `"盘整"`，其余记录为 null。
+闪破只陈述事实"盘整停留了一根"，不预测突破后的走势成败（§1.2 不给动作）。
+本口径**取代甲口径**（`consolidation_span == 1` 判闪破）：P20 机制下盘整成立至少两根，`consolidation_span` 最小值为 2，甲口径全市场闪破率恒为 0%、不提供信息。
+Core 判定零改动（出生事件已携带 `zone`，Service 层派生），`core_rule_version` 不变。
 
 #### 4.3.5 WavePosition：最终输出（L18、S3–S9）
 
@@ -967,9 +978,9 @@ percentile_rank(x, sample) = count(x_i < x) / N
 | 过渡追溯 | broken_guard_pivot_id, broken_guard_price, old_final_progress_extreme_pivot_id, old_final_progress_extreme_price, transition_boundary_high, transition_boundary_low, candidate_count, up_candidate_guard_pivot_id, up_candidate_pivot_price, up_candidate_gate_price, up_candidate_void_count, down_candidate_guard_pivot_id, down_candidate_pivot_price, down_candidate_gate_price, down_candidate_void_count, birth_bar_id, confirmed_wave_id |
 | 活波段当根 | active_guard_pivot_id, active_guard_price, progress_extreme_pivot_id, progress_extreme_price（v1.1，2026-12-01） |
 | 统计 | new_count, no_new_span, wave_age, transition_span, update_rank, stagnation_rank |
-| 出生描述 | birth_type, consolidation_span, void_count |
+| 出生描述 | birth_type, consolidation_span, consolidation_birth_bar, void_count |
 | 两层关系与审计 | hl_count, phase, layer_relation, small_below_big_high, gap_bars, ambiguous_intraday_event |
-| 派生读数（v1.2，2026-12-14） | prior_dir（P32）, beyond_frame（P33）, box_type（P34，甲口径） |
+| 派生读数（v1.3，2026-12-04） | prior_dir（P32）, beyond_frame（P33）, box_type（P34，乙口径）, consolidation_birth_bar（P34 乙新增） |
 | 版本与运行 | core_rule_version, lifespan_rule_version, pivot_detection_rule_version, core_event_ordering_version, price_compare_policy, sample_version, service_version, schema_version, source_run_id, run_id |
 
 `layer` 严格取 `small` 或 `big`；`timeframe` 当前严格取 `D1`。
@@ -1772,9 +1783,9 @@ P27（取整临界分歧做常规统计）不签，不入表。
 | P29 | 未推进时长的职责：v1.0 把它定为 "停滞坐标"，本稿里一段上涨中间的停顿在小波段层被记成 "死亡 + 过渡 + 同向重生" | 推演三个选项：甲 写明分工，规则不动；乙 同向重生接着数，过了前顶才归 0（全市场 106,126 条小波段读数变长，临终未推进中位 4 → 7 根）；丙 什么都不写 | **已裁决（2026-11-27）：甲，写明分工。** 小波段的命看小波段自己的未推进时长，大波段的命看大波段自己的未推进时长加回调小波段的只数；同向重生归零留在小波段层 | 见 4.6.8 第一部分 |
 | P30 | 几个读数怎么综合配合：此前两层分开采样，没有同层合看，也没有跨层合看；守护序列两层都没输出 | 四个选项：甲 两层并排输出；乙 甲 + 每层三态 + 两层关系；丙 建联合分位池；丁 加权成一个分 | **已裁决（2026-11-27）：乙。** 两层快照都带 `hl_count` 与 `phase`，`layer_relation` 给四格关系和 "过没过大波段前高"。只描述位置，不打分；两个分位不变。引擎已改，测试 30 例，全市场重跑，旧读数逐点不变 | 见 4.6.8、O7 字段表 |
 | P31 | 同根推进 + 击穿那根的临终未推进时长：小波段层冻 0（先记后死），大波段层取前一根快照值，两层口径不一致；P24 只写了后一种 | 甲 两层都冻 0（贴 O2/P15 d"先记后死"：这根确实是新高 K 线，"距上一根新高" 就是 0）；乙 两层都取前一根（小波段 4,033 条样本变，且与先记后死相悖） | **已裁决（2026-11-28）：甲。** 大波段改为同根推进 + 击穿冻 0（`malf/core.py big_final_span`），波及全市场 117/321 条、314 只 8/22 条；推进分位不变，停滞分位微动（≤0.7 个百分点，§10）。测试补 4 例（36 → 40） | 见 4.3.1、P24 补注 |
-| P32 | 过渡来向（prior_dir）：用户指出"涨后盘整 / 跌后盘整"语义上有区分价值；现行 `transition` 态不带方向标签 | 直接派生：`prior_dir = old_direction`（transition 时非 null；其余 null）；不改出生判定，不改枚举，不改引擎 | **已裁决（2026-12-14）：** 甲口径（派生），零引擎改动。`prior_dir = old_direction` for transition，其余 null。Service v1.1 → v1.2，schema 57 键 → 60 键。110 tests 绿，685,500 条 smoke 验证全通过 | 见 4.3.5、4.2.10 |
-| P33 | 两层突破状态（beyond_frame）：v3.2 实测 beyond_frame（突破进入大波段前高区域）仅 28.2%，v3.1 现有字段 `small_below_big_high` 是其反面 | 映射：`layer=="small" and layer_relation=="same" and wave_core_state=="alive"` 时 `beyond_frame = !small_below_big_high`；其余 null。不改引擎 | **已裁决（2026-12-14）：** 甲口径（派生）。smoke 314 只实测：beyond_frame=True 占小层活波段同向存活日 69.2%（v3.1 逐根口径，与 v3.2 死亡时定值口径不同，不可直接比较）。110 tests 绿 | 见 4.3.5、`small_below_big_high`（4.6.8） |
-| P34 | 盘整类型（box_type，甲口径）：v3.2 发现已突破盘整里 46.4% 是 flash（成立根即突破根）；v3.1 无逐根态势机，无法精确复现 flash 判定 | 甲口径（近似）：`consolidation_span == 1 → "闪破"`，否则 `"盘整"`，无 consolidation_span 则 null。乙口径（精确）需改引擎，挂起待后续。甲口径不精确，P20 机制下 consolidation_span 实际最小值为 2，全市场甲口径 flash 率 = 0% | **已裁决（2026-12-14）：** 甲口径落地；乙口径研究型变更，不在本批。110 tests 绿（含 consolidation_span==1 直接构造验证）。实跑发现甲口径 flash 率为 0%，与 v3.2 46.4% 不可比（口径不同，记录在案不引用） | 见 4.3.5；乙口径挂起 |
+| P32 | 过渡来向（prior_dir）：用户指出"涨后盘整 / 跌后盘整"语义上有区分价值；现行 `transition` 态不带方向标签 | 直接派生：`prior_dir = old_direction`（transition 时非 null；其余 null）；不改出生判定，不改枚举，不改引擎 | **已裁决（2026-12-04）：** 甲口径（派生），零引擎改动。`prior_dir = old_direction` for transition，其余 null。Service v1.1 → v1.2，schema 57 键 → 60 键。110 tests 绿，685,500 条 smoke 验证全通过 | 见 4.3.5、4.2.10 |
+| P33 | 两层突破状态（beyond_frame）：v3.2 实测 beyond_frame（突破进入大波段前高区域）仅 28.2%，v3.1 现有字段 `small_below_big_high` 是其反面 | 映射：`layer=="small" and layer_relation=="same" and wave_core_state=="alive"` 时 `beyond_frame = !small_below_big_high`；其余 null。不改引擎 | **已裁决（2026-12-04）：** 甲口径（派生）。smoke 314 只实测：beyond_frame=True 占小层活波段同向存活日 69.2%（v3.1 逐根口径，与 v3.2 死亡时定值口径不同，不可直接比较）。110 tests 绿 | 见 4.3.5、`small_below_big_high`（4.6.8） |
+| P34 | 盘整类型（box_type）：v3.2 发现已突破盘整里 46.4% 是 flash（成立根即突破根）；v3.1 甲口径实测闪破率 = 0%（结构性：P20 下 `consolidation_span` 最小值为 2，`==1` 不可能出现），该栏恒为"盘整"、不提供信息 | **乙口径（精确）**：出生根 bar 计数 == `consolidation_birth_bar` + 1 → "闪破"，否则 → "盘整"；Service 层新增派生 `consolidation_birth_bar`（= Core `zone[1]`），Core 判定零改动 | **已裁决（2026-12-04）：** 乙口径落地，取代甲口径。研究型变更 Step 2–14 完成：书源 Q-94..Q-101（达瓦斯 Q-99 / 斯波朗迪 Q-20 旁证）、冻结规格（`04-设计/13`）、签署稿（`04-设计/14`）；130 tests 绿；全历史重跑 run `o7_v13_full_history_20261204`：36,743,068 条 / 5,913 只 / 61 键 0 违例、守护枢轴 0 错、出生记录闪破 531,435 / 盘整 585,298、三标的对拍 32,292 条 0 差异。Service v1.2 → v1.3，schema 60 键 → 61 键，Core 版本不变 | 见 4.3.4、4.3.5；TASK-LOG T-89/T-90 |
 
 ### 7.1 历史编号承载状态（U-01）
 
