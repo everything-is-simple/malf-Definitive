@@ -100,22 +100,30 @@ def _parse_line_symbol_date(line):
 def prev_last_bar(prev_run_dir, cache_path=None):
     """上一轮每个标的的最大 bar_dt。文件按 symbol 连续、日期升序，故每段末行即最大。
 
-    cache_path 给定时按 (size, mtime_ns) 校验后复用——64GB JSONL 重扫约 5 分钟，
+    cache_path 给定时按 (size, mtime_ns) 校验后复用——64GB JSONL 重扫约 3–5 分钟，
     缓存命中后为毫秒级。JSONL 一变（size 或 mtime 变）即重扫，不做模糊匹配。
+
+    多条目（T-104）：缓存文件按"上轮 run 的 JSONL 绝对路径"各存一份（最多
+    _CACHE_MAX_ENTRIES 份，超出淘汰最久未更新的一份），互不挤占。此前是单条目：
+    tests 用小样本跑 incr_update 会把生产那条（基线 5,913 只）覆盖掉，下一次真实
+    增量未命中、重扫 64GB 多付约 217s（T-103 实测）。旧的单条目文件读入时转成一条。
     """
     jsonl = os.path.join(prev_run_dir, "wave_positions.jsonl")
     if not os.path.exists(jsonl):
         raise SystemExit("prev run has no wave_positions.jsonl: %s" % prev_run_dir)
     stat = os.stat(jsonl)
     stamp = dict(path=os.path.abspath(jsonl), size=stat.st_size, mtime_ns=stat.st_mtime_ns)
+    key = _cache_key(jsonl)
+    entries = {}
     if cache_path and os.path.exists(cache_path):
         try:
-            cached = _read_json(cache_path)
+            entries = _cache_entries(_read_json(cache_path))
         except (ValueError, OSError):
-            cached = None
-        if isinstance(cached, dict) and cached.get("stamp") == stamp \
-                and isinstance(cached.get("index"), dict) and cached["index"]:
-            return cached["index"]
+            entries = {}
+        hit = entries.get(key)
+        if isinstance(hit, dict) and hit.get("stamp") == stamp \
+                and isinstance(hit.get("index"), dict) and hit["index"]:
+            return hit["index"]
     index = {}
     prev_symbol = None
     with open(jsonl, encoding="utf-8") as stream:
@@ -131,10 +139,39 @@ def prev_last_bar(prev_run_dir, cache_path=None):
         raise SystemExit("prev run JSONL is empty: %s" % jsonl)
     if cache_path:
         try:
-            _write_json_atomic(cache_path, dict(stamp=stamp, index=index))
+            # 只留 JSONL 仍在盘上的条目（tests 的临时目录跑完即删，顺手清掉）
+            fresh = {}
+            for name, entry in entries.items():
+                path = (entry.get("stamp") or {}).get("path") if isinstance(entry, dict) else None
+                if path and os.path.exists(path):
+                    fresh[name] = entry
+            fresh.pop(key, None)
+            fresh[key] = dict(stamp=stamp, index=index)   # 放到最后 = 最近更新
+            while len(fresh) > _CACHE_MAX_ENTRIES:
+                fresh.pop(next(iter(fresh)))
+            _write_json_atomic(cache_path, dict(format=_CACHE_FORMAT, entries=fresh))
         except OSError:
             pass  # 缓存只是加速，写不进去不影响正确性
     return index
+
+
+_CACHE_FORMAT = "prev-index-v2"
+_CACHE_MAX_ENTRIES = 8
+
+
+def _cache_key(jsonl_path):
+    return os.path.normcase(os.path.abspath(jsonl_path))
+
+
+def _cache_entries(cached):
+    """把盘上缓存统一成 {key: dict(stamp, index)}：v2 原样；旧单条目格式转成一条；其余当空。"""
+    if isinstance(cached, dict) and isinstance(cached.get("entries"), dict):
+        return cached["entries"]
+    if isinstance(cached, dict) and isinstance(cached.get("stamp"), dict) \
+            and isinstance(cached.get("index"), dict) and cached["index"]:
+        stamp = cached["stamp"]
+        return {_cache_key(stamp.get("path", "")): dict(stamp=stamp, index=cached["index"])}
+    return {}
 
 
 _DATE_FIELD = re.compile(rb",(\d{4}-\d{2}-\d{2}),")
@@ -339,7 +376,28 @@ def _write_manifest(out_dir, manifest):
 
 
 def _read_bars(path, span):
-    """读一个 symbol 段的全部 K 线 (date, open, high, low, close)。"""
+    """读一个 symbol 段的全部 K 线 (date, open, high, low, close)。
+
+    整块读（T-104 乙）：一段一次 seek + read，内存里再切行；旧版逐行 readline + tell
+    留作 _read_bars_lines 对照（tests/test_read_bars_fast.py）。span 的 end 是行边界
+    （group_spans 按 symbol 连续块切），故读 [start, end) 与逐行读到 end 之前等价。
+    """
+    _, start, end = span
+    with open(path, "rb") as stream:
+        stream.seek(start)
+        data = stream.read(end - start)
+    bars = []
+    append = bars.append
+    for line in data.decode("utf-8").split("\n"):
+        if line == "" or line == "\r":
+            continue
+        f = line.rstrip("\r").split(",")
+        append((f[1], float(f[2]), float(f[3]), float(f[4]), float(f[5])))
+    return bars
+
+
+def _read_bars_lines(path, span):
+    """旧版逐行读（对照用，勿在生产路径调用）。"""
     bars = []
     _, start, end = span
     with open(path, "rb") as stream:
