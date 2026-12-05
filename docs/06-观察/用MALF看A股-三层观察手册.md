@@ -1034,7 +1034,7 @@ MALF 宽度只数一件事：**当根 bar 上，活大波段里向上的只数�
 | `data/processed/history/daily/diff_<日期>.csv` | 每日状态迁移（long 格式：一只一个字段一行，UTF-8 BOM） |
 | `data/processed/history/daily/diff_<日期>.json` | 迁移汇总（各字段变化只数、大波段换向明细） |
 | `data/raw/history/bars_delta.csv` | 底座之后的新增段（每日重建，只含新行） |
-| `data/processed/history/daily/state_<日期>.csv` | 每日两层状态表（5,9xx 行，UTF-8 BOM，含 `processed/stale/note`；**2026-11-30 起增 `small_gap_bars` / `big_gap_bars`**：该波段出生以来累计停牌交易日数，只标注、不改判定，AQ-11 v1 §2.1.1） |
+| `data/processed/history/daily/state_<日期>.csv` | 每日两层状态表（5,9xx 行，UTF-8 BOM，含 `processed/stale/note`；**2026-11-30 起增 `small_gap_bars` / `big_gap_bars`**：该波段出生以来累计停牌交易日数，只标注、不改判定，AQ-11 v1 §2.1.1）。**与唯一基线的关系（2026-12-05 对拍，T-105）**：核心读数 5,913 只逐格全等；差别只有四类口径——过渡态写空串、`gap_bars` 基线为 null、已停牌股分位取截面日池、多 9 只新上市标的——详见 `07-证据/24` §3.4 |
 | `data/processed/history/daily/summary_<日期>.json` | 每日回执：处理数、错误数、状态分布、停牌明细、同步统计 |
 
 ```powershell
