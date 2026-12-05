@@ -23,6 +23,7 @@ from malf.core import (
     small_run_trace,
     small_waves,
 )
+from malf import snapshot as snapshot_mod
 from malf.percentile import pct
 
 CORE_RULE_VERSION = "malf-core-v3.1"
@@ -236,11 +237,16 @@ def _derive_box_type(birth_bar, consolidation_birth_bar):
     else:
         return "盘整"
 
-def _small_wave_context(events, symbol, timeframe):
+def _small_wave_context(events, symbol, timeframe, init=None):
+    """出生/死亡事件 -> (births, deaths) 查表；E-1 续算时 init 供入边界前的上下文
+    （previous_death / current_birth 来自快照）。"""
     births = {}
     deaths = {}
     previous_death = None
     current_birth = None
+    if init is not None:
+        previous_death = init.get("previous_death")
+        current_birth = init.get("current_birth")
     for event in events:
         if event["kind"] == "born":
             births[event["i"]] = (event, previous_death)
@@ -360,31 +366,42 @@ def _big_guard_index(wave, i, H, L, born_zone0=None):
     return first, P[first]
 
 
-def _big_series(waves, H, L, n, born_zone0):
-    """大波段活波段逐根的 (守护点, 进度极值)，一次线性扫描，避免逐根回看 [b, i]。"""
+def _big_series(waves, H, L, n, born_zone0, start=0, init=None, return_fold=False):
+    """大波段活波段逐根的 (守护点, 进度极值)，一次线性扫描，避免逐根回看 [b, i]。
+
+    E-1 续算：waves[0]（边界活波段，b < start）用 init=(mi, ext_i, guard) 从 start 续折；
+    start 之前的序列保持 None。return_fold 时导出末态（alive 为 None 时调用方应丢弃）。
+    """
     guard_series = [None] * n
     ext_series = [None] * n
-    for wave in waves:
+    for wi, wave in enumerate(waves):
         up = wave["dir"] == "UP"
         P = L if up else H
         X = H if up else L
-        start = wave.get("since", wave["b"])
+        since = wave.get("since", wave["b"])
         end = wave["d"] if wave.get("d") is not None else n - 1
         moves = wave["moves"]
         mi = 0
         first = born_zone0.get(wave["b"], wave["b"])
         guard = (first, P[first])
         ext_i = wave["b"]
-        for i in range(wave["b"], end + 1):
+        begin = wave["b"]
+        if wi == 0 and init is not None and wave["b"] < start:
+            mi, ext_i, guard = init["mi"], init["ext_i"], tuple(init["guard"])
+            begin = start
+        for i in range(begin, end + 1):
             if i > wave["b"] and ((X[i] > X[ext_i]) if up else (X[i] < X[ext_i])):
                 ext_i = i
             while mi < len(moves) and moves[mi]["i"] <= i:
                 move = moves[mi]
                 guard = (_big_pivot(P, move["top"][0], move["i"], not up), move["g"])  # Step 16 修正，见 _big_guard_index
                 mi += 1
-            if i >= start:
+            if i >= since and i >= start:
                 guard_series[i] = guard
                 ext_series[i] = (ext_i, X[ext_i])
+    if return_fold:
+        fold = dict(mi=mi, ext_i=ext_i, guard=list(guard)) if waves else None
+        return guard_series, ext_series, fold
     return guard_series, ext_series
 
 def _big_wave_at(waves, i):
@@ -554,15 +571,62 @@ def _fill_rank(record, pool, date, snap):
     record["stagnation_rank"] = pct(sorted_span, snap["no_new_span"])
 
 
+def _gap_arrays(small_snaps, big_snaps_list, dates, calendar):
+    """AQ-11：按交易日历给两层逐 bar 快照补 gap_bars，返回 (gap_small, gap_big)。"""
+    if calendar is None:
+        return None, None
+    cumulative = cum_gap(dates, calendar)
+    gap_small = [None] * len(dates)
+    gap_big = [None] * len(dates)
+    attach_gap_bars(small_snaps, cumulative)
+    attach_gap_bars(big_snaps_list, cumulative)
+    for i, snap in enumerate(small_snaps):
+        if snap is not None:
+            gap_small[i] = snap["gap_bars"]
+    for i, snap in enumerate(big_snaps_list):
+        if snap is not None:
+            gap_big[i] = snap["gap_bars"]
+    return gap_small, gap_big
+
+
+def _emit_records(symbol, timeframe, dates, start, end, source_run_id, run_id,
+                  sample_version, small_snaps, small_trace, births, deaths,
+                  all_big_waves, small_events, big_snaps_list, guard_series,
+                  ext_series, born_zone0, gap_small, gap_big, rank_pools, H, L):
+    """逐根组装两层记录（全量与续算共用同一段代码，避免两套口径）。"""
+    records = []
+    for i in range(start, end):
+        date = dates[i]
+        base_small = _empty_record(symbol, timeframe, "small", date, source_run_id, run_id, sample_version)
+        base_big = _empty_record(symbol, timeframe, "big", date, source_run_id, run_id, sample_version)
+        relation = layer_relation(small_snaps[i], big_snaps_list[i])
+        small_record = _small_record(
+            base_small, small_trace[i], small_snaps[i], births, deaths, i, dates, symbol, timeframe,
+            relation, None if gap_small is None else gap_small[i])
+        big_record = _big_record(
+            base_big, big_snaps_list[i], all_big_waves, small_trace[i], small_events, i, dates,
+            symbol, timeframe, relation, None if gap_big is None else gap_big[i],
+            source_run_id, run_id, sample_version, H, L,
+            series=(guard_series, ext_series), born_zone0=born_zone0)
+        if rank_pools is not None:
+            _fill_rank(small_record, rank_pools["small"], date, small_snaps[i])
+            _fill_rank(big_record, rank_pools["big"], date, big_snaps_list[i])
+        records.extend((small_record, big_record))
+    return records
+
+
 def build_wave_positions(symbol, bars, *, source_run_id, run_id, timeframe="D1",
                          sample_version=DEFAULT_SAMPLE_VERSION, calendar=None,
-                         rank_pools=None):
+                         rank_pools=None, collect_snapshot=False):
     """Build deterministic small/big WavePosition records for one symbol.
 
     rank_pools（v1.1）：可选 dict(small=ExpandingPool, big=ExpandingPool)，由调用方用全市场
     已死波段建好（build_rank_pools）。提供时按 4.3.3 给活波段填 update_rank / stagnation_rank：
     池 = 同级别、同方向、死亡日 <= 当日（含当日跨股），不足 30 条为 None。池按标的顺序使用：
-    每只标的起始日 seek 一次，之后日期递增。"""
+    每只标的起始日 seek 一次，之后日期递增。
+
+    collect_snapshot（E-1，2026-12-05）：True 时返回 (records, snapshot)。快照取自同一次
+    全量运行的折叠终态，不另设"生成态"路径；61 键记录逐字节不变。"""
     source_run_id = _require_run_id(source_run_id, "source_run_id")
     run_id = _require_run_id(run_id, "run_id")
     if not isinstance(sample_version, str) or not sample_version.strip():
@@ -571,50 +635,222 @@ def build_wave_positions(symbol, bars, *, source_run_id, run_id, timeframe="D1",
     dates = [row[0] for row in rows]
     H = [_px(row[2]) for row in rows]
     L = [_px(row[3]) for row in rows]
-    events, small_snaps, small_trace = small_run_trace(rows)
+    if collect_snapshot:
+        events, small_snaps, small_trace, small_state = small_run_trace(
+            rows, return_state=True, prices=(H, L))
+    else:
+        events, small_snaps, small_trace = small_run_trace(rows, prices=(H, L))
+        small_state = None
     births, deaths = _small_wave_context(events, symbol, timeframe)
     small_waves_list = small_waves(events)
-    bigs, big_alive = big_run(H, L, small_waves_list)
-    big_snaps_list = big_snaps(H, L, bigs, big_alive)
+    if collect_snapshot:
+        bigs, big_alive, big_state = big_run(H, L, small_waves_list, return_state=True)
+    else:
+        bigs, big_alive = big_run(H, L, small_waves_list)
+        big_state = None
     all_big_waves = bigs + ([big_alive] if big_alive is not None else [])
     born_zone0 = _born_zone0(events)
-    guard_series, ext_series = _big_series(all_big_waves, H, L, len(rows), born_zone0)
-    gap_small = gap_big = None
-    if calendar is not None:
-        cumulative = cum_gap(dates, calendar)
-        gap_small = [None] * len(rows)
-        gap_big = [None] * len(rows)
-        attach_gap_bars(small_snaps, cumulative)
-        attach_gap_bars(big_snaps_list, cumulative)
-        for i, snap in enumerate(small_snaps):
-            if snap is not None:
-                gap_small[i] = snap["gap_bars"]
-        for i, snap in enumerate(big_snaps_list):
-            if snap is not None:
-                gap_big[i] = snap["gap_bars"]
+    if collect_snapshot:
+        big_snaps_list, snaps_fold = big_snaps(H, L, bigs, big_alive, return_fold=True)
+        guard_series, ext_series, series_fold = _big_series(
+            all_big_waves, H, L, len(rows), born_zone0, return_fold=True)
+        if big_alive is None:
+            snaps_fold = series_fold = None
+        else:
+            # 设计 2.5 自校验：折叠态必须复现全量路径边界快照的 (cnt, no_new_span)。
+            last_snap = big_snaps_list[-1]
+            if (last_snap is None
+                    or snaps_fold["cnt"] != last_snap["n"]
+                    or snaps_fold["span"] != last_snap["no_new_span"]):
+                raise ValueError("snapshot snaps_fold self-check failed")
+    else:
+        big_snaps_list = big_snaps(H, L, bigs, big_alive)
+        guard_series, ext_series = _big_series(all_big_waves, H, L, len(rows), born_zone0)
+        snaps_fold = series_fold = None
+    gap_small, gap_big = _gap_arrays(small_snaps, big_snaps_list, dates, calendar)
     if rank_pools is not None:
         for pool in rank_pools.values():
             pool.seek(dates[0])
 
-    records = []
-    for i, date in enumerate(dates):
-        base_small = _empty_record(symbol, timeframe, "small", date, source_run_id, run_id, sample_version)
-        base_big = _empty_record(symbol, timeframe, "big", date, source_run_id, run_id, sample_version)
-        relation = layer_relation(small_snaps[i], big_snaps_list[i])
-        small_record = _small_record(
-            base_small, small_trace[i], small_snaps[i], births, deaths, i, dates, symbol, timeframe,
-            relation, None if gap_small is None else gap_small[i])
-        big_record = _big_record(
-            base_big, big_snaps_list[i], all_big_waves, small_trace[i], events, i, dates,
-            symbol, timeframe, relation, None if gap_big is None else gap_big[i],
-            source_run_id, run_id, sample_version, H, L,
-            series=(guard_series, ext_series), born_zone0=born_zone0)
-        if rank_pools is not None:
-            _fill_rank(small_record, rank_pools["small"], date, small_snaps[i])
-            _fill_rank(big_record, rank_pools["big"], date, big_snaps_list[i])
-        records.extend((small_record, big_record))
+    records = _emit_records(
+        symbol, timeframe, dates, 0, len(dates), source_run_id, run_id, sample_version,
+        small_snaps, small_trace, births, deaths, all_big_waves, events,
+        big_snaps_list, guard_series, ext_series, born_zone0, gap_small, gap_big,
+        rank_pools, H, L)
     validate_wave_positions(records)
-    return records
+    if not collect_snapshot:
+        return records
+    snapshot = _assemble_snapshot(
+        symbol, timeframe, len(rows), dates, events, small_state, small_waves_list,
+        bigs, big_alive, big_state, snaps_fold, series_fold, born_zone0)
+    return records, snapshot
+
+
+def _assemble_snapshot(symbol, timeframe, n, dates, events, small_state,
+                       small_waves_list, bigs, big_alive, big_state,
+                       snaps_fold, series_fold, born_zone0,
+                       previous_death=None, current_birth=None, carry=None):
+    """把一次运行的折叠终态组装成快照 dict（纯数据）。
+
+    carry（续算用）：dict(previous_death, current_birth, transition_death_i,
+    transition_wave_id, born_zone0) —— 边界之前、已不在 events 里的上下文。
+    """
+    deaths = {}
+    prev = previous_death
+    cur_birth = current_birth
+    for event in events:
+        if event["kind"] == "born":
+            cur_birth = event["i"]
+        elif event["kind"] == "dead" and cur_birth is not None:
+            wave_id = _wave_id(symbol, timeframe, "small", cur_birth)
+            deaths[event["i"]] = (event, wave_id)
+            prev = (event, wave_id)
+            cur_birth = None
+    transition_wave_id = None
+    last_dead = small_state["last_dead"]
+    if small_state["state"] is None and last_dead is not None:
+        if carry is not None and carry.get("transition_death_i") == last_dead["i"]:
+            transition_wave_id = carry.get("transition_wave_id")
+        else:
+            entry = deaths.get(last_dead["i"])
+            if entry is not None:
+                transition_wave_id = entry[1]
+    context = dict(
+        previous_death=([prev[0], prev[1]] if prev is not None else None),
+        current_birth=cur_birth,
+        transition_wave_id=transition_wave_id,
+    )
+    k = big_state["k"]
+    tail = ([small_waves_list[k]]
+            if (k is not None and 0 <= k < len(small_waves_list)) else [])
+    alive_born = None
+    if tail and tail[0].get("d") is None:
+        alive_born = next((e for e in events
+                           if e["kind"] == "born" and e["i"] == tail[0]["b"]), None)
+        if alive_born is None and carry is not None:
+            alive_born = carry.get("alive_small_born_event")
+    sw = dict(k=k, tail=tail, alive_small_born_event=alive_born)
+    zone0 = dict(born_zone0)
+    if carry is not None:
+        for key, value in (carry.get("born_zone0") or {}).items():
+            zone0.setdefault(int(key), value)
+    if tail:
+        # 未来从这条边界小波段倒算继承的大波段要用它的盘整低点/高点（zone[0]）。
+        zone0.setdefault(tail[0]["b"], tail[0]["zone"][0])
+    extra = {}
+    for wave in bigs[-2:] + ([big_alive] if big_alive is not None else []):
+        if wave["b"] in zone0:
+            extra[wave["b"]] = zone0[wave["b"]]
+    bigctx = dict(dead_tail=bigs[-2:], snaps_fold=snaps_fold,
+                  series_fold=series_fold, born_zone0_extra=extra)
+    return snapshot_mod.make_snapshot(
+        symbol=symbol, bar_count=n, last_bar_dt=dates[-1],
+        small=small_state, context=context, sw=sw, big=big_state, bigctx=bigctx)
+
+
+def build_wave_positions_resume(symbol, bars, snapshot, *, source_run_id, run_id,
+                                timeframe="D1", sample_version=DEFAULT_SAMPLE_VERSION,
+                                calendar=None, rank_pools=None):
+    """E-1：从快照续算新根，只产出 bars[B:] 的记录，并返回推进后的新快照。
+
+    函数本身只负责"快照可用"的情形；symbol/版本/边界任一不符即抛 ValueError，
+    由调用方回退整只回放（快照只影响速度，永不影响读数）。
+    """
+    source_run_id = _require_run_id(source_run_id, "source_run_id")
+    run_id = _require_run_id(run_id, "run_id")
+    if not isinstance(sample_version, str) or not sample_version.strip():
+        raise ValueError("sample_version is required")
+    if snapshot.get("symbol") != symbol:
+        raise ValueError("snapshot symbol mismatch")
+    bad = snapshot_mod.version_mismatches(snapshot)
+    if bad:
+        raise ValueError("snapshot version mismatch: %s" % ",".join(bad))
+    rows = _normalize_bars(symbol, bars, timeframe)
+    dates = [row[0] for row in rows]
+    boundary = snapshot["bar_count"]
+    if len(rows) <= boundary:
+        raise ValueError("no new bars after snapshot boundary")
+    if dates[boundary - 1] != snapshot["last_bar_dt"]:
+        raise ValueError("snapshot boundary date mismatch")
+    H = [_px(row[2]) for row in rows]
+    L = [_px(row[3]) for row in rows]
+
+    # 小层：从边界续算；snaps/trace 与全量路径同长（边界前为 None）。
+    small_init = snapshot["small"]
+    events, small_snaps, small_trace, small_state = small_run_trace(
+        rows, start=boundary, init=small_init, return_state=True, prices=(H, L))
+
+    ctx = snapshot["context"]
+    carry_prev = (ctx["previous_death"] if ctx.get("previous_death") is not None else None)
+    births, deaths = _small_wave_context(
+        events, symbol, timeframe,
+        init=dict(previous_death=carry_prev, current_birth=ctx.get("current_birth")))
+    last_dead = small_init["last_dead"]
+    if (last_dead is not None and ctx.get("transition_wave_id") is not None
+            and ctx.get("transition_wave_id") != ""):
+        deaths.setdefault(last_dead["i"], (None, ctx["transition_wave_id"]))
+
+    tail = snapshot["sw"]["tail"]
+    sw_tail = tail[0] if tail else None
+    small_waves_list = small_waves(events, tail=sw_tail)
+    small_events = ([snapshot["sw"]["alive_small_born_event"]]
+                    if snapshot["sw"].get("alive_small_born_event") is not None else [])
+    small_events = small_events + events
+
+    # 大层：SW 用截断列表（下标 0 = 边界小波段），k 同步重映射。
+    big_init = dict(snapshot["big"])
+    big_init["k"] = 0 if sw_tail is not None else -1
+    if big_init["big"] is not None:
+        big_init["big"] = dict(big_init["big"])
+        big_init["big"]["sw"] = [0] if sw_tail is not None else []
+    bigs_new, big_alive, big_state = big_run(
+        H, L, small_waves_list, start=boundary, init=big_init, return_state=True)
+    dead_tail = [dict(w) for w in snapshot["bigctx"]["dead_tail"]]
+    all_big_waves = dead_tail + bigs_new + ([big_alive] if big_alive is not None else [])
+    resume_waves = bigs_new + ([big_alive] if big_alive is not None else [])
+
+    big_snaps_list, snaps_fold = big_snaps(
+        H, L, bigs_new, big_alive, start=boundary,
+        init=snapshot["bigctx"]["snaps_fold"], return_fold=True)
+    born_zone0 = {}
+    if sw_tail is not None:
+        born_zone0[sw_tail["b"]] = sw_tail["zone"][0]
+    for event in events:
+        if event["kind"] == "born":
+            born_zone0[event["i"]] = event["zone"][0]
+    for key, value in (snapshot["bigctx"].get("born_zone0_extra") or {}).items():
+        born_zone0.setdefault(int(key), value)
+    guard_series, ext_series, series_fold = _big_series(
+        resume_waves, H, L, len(rows), born_zone0, start=boundary,
+        init=snapshot["bigctx"]["series_fold"], return_fold=True)
+    if big_alive is None:
+        snaps_fold = series_fold = None
+
+    gap_small, gap_big = _gap_arrays(small_snaps, big_snaps_list, dates, calendar)
+    if rank_pools is not None:
+        for pool in rank_pools.values():
+            pool.seek(dates[boundary - 1])
+
+    records = _emit_records(
+        symbol, timeframe, dates, boundary, len(dates), source_run_id, run_id,
+        sample_version, small_snaps, small_trace, births, deaths, all_big_waves,
+        small_events, big_snaps_list, guard_series, ext_series, born_zone0,
+        gap_small, gap_big, rank_pools, H, L)
+    validate_wave_positions(records)
+    carry = dict(
+        previous_death=carry_prev,
+        current_birth=ctx.get("current_birth"),
+        transition_death_i=(last_dead["i"] if last_dead is not None else None),
+        transition_wave_id=ctx.get("transition_wave_id"),
+        alive_small_born_event=snapshot["sw"].get("alive_small_born_event"),
+        born_zone0=snapshot["bigctx"].get("born_zone0_extra"),
+    )
+    snapshot_new = _assemble_snapshot(
+        symbol, timeframe, len(rows), dates, events, small_state,
+        small_waves_list, dead_tail + bigs_new, big_alive, big_state,
+        snaps_fold, series_fold, born_zone0, previous_death=carry_prev,
+        current_birth=ctx.get("current_birth"), carry=carry)
+    return records, snapshot_new
 
 
 def validate_wave_position(record):

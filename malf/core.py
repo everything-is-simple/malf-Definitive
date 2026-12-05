@@ -49,11 +49,24 @@ def _px(x):
     return int((Decimal(str(x)) * 100).quantize(Decimal('1'), rounding=ROUND_HALF_UP))
 
 
-def _small_run(bars, park_min=1, frac_k=2, collect_trace=False):
-    """Run the signed small-wave rules, optionally retaining Service trace data."""
+def _small_run(bars, park_min=1, frac_k=2, collect_trace=False,
+               start=0, init=None, return_state=False, prices=None):
+    """Run the signed small-wave rules, optionally retaining Service trace data.
+
+    E-1 续算（2026-12-05）：判定逻辑零改动，只把逐根循环的起点与折叠态参数化。
+    - bars 始终是**完整**序列（历史回看走原路径）；H/L 也从完整序列构建。
+    - start > 0 时必须给 init（同 `return_state` 导出的 small 折叠态），循环从 start 起。
+    - 返回的 snaps/trace 与全量路径同长，start 之前的位置为 None。
+    - return_state 时追加导出终态（可 JSON 化，供 malf/snapshot.py 使用）。
+    """
+    if start > 0 and init is None:
+        raise ValueError("start > 0 requires init")
     n = len(bars)
-    H = [_px(b[2]) for b in bars]
-    L = [_px(b[3]) for b in bars]
+    if prices is None:
+        H = [_px(b[2]) for b in bars]
+        L = [_px(b[3]) for b in bars]
+    else:
+        H, L = prices
     ev = []
     snaps = [None] * n
     state = None                    # dir, n, guard, ext, birth, last_frac, hl
@@ -62,13 +75,23 @@ def _small_run(bars, park_min=1, frac_k=2, collect_trace=False):
     dn = {'high': 0, 'consol': None, 'voids': 0, 'zone': None}
     last_dir = last_ext = None
     last_dead = None
+    prev_no_new_span = None
+    if init is not None:
+        state = dict(init['state']) if init['state'] is not None else None
+        d = init['d']
+        up = dict(init['up'])
+        dn = dict(init['dn'])
+        last_dir = init['last_dir']
+        last_ext = init['last_ext']
+        last_dead = dict(init['last_dead']) if init['last_dead'] is not None else None
+        prev_no_new_span = init['prev_no_new_span']
     trace = [None] * n if collect_trace else None
 
     def reset(i):
         up.update(low=i, consol=None, voids=0, zone=None)
         dn.update(high=i, consol=None, voids=0, zone=None)
 
-    for i in range(n):
+    for i in range(start, n):
         if state is None:
             if L[i] < L[up['low']]:
                 up['low'] = i
@@ -109,7 +132,8 @@ def _small_run(bars, park_min=1, frac_k=2, collect_trace=False):
                                 hl_count=1, phase=PHASE_ADV)
         else:
             u = state['dir'] == 'UP'
-            previous_span = snaps[i - 1]['no_new_span']
+            previous_span = (snaps[i - 1]['no_new_span'] if i > start
+                             else prev_no_new_span)
             advanced = (H[i] > state['ext']) if u else (L[i] < state['ext'])
             if advanced:
                 state['n'] += 1
@@ -168,25 +192,53 @@ def _small_run(bars, park_min=1, frac_k=2, collect_trace=False):
                                                         ext_i=state['ext_i'], ext=state['ext'])),
                 transition=last_dead if state is None else None,
                 candidates=candidates)
+    if return_state:
+        if state is not None:
+            out_prev_span = (snaps[n - 1]['no_new_span'] if n > start
+                             else prev_no_new_span)
+        else:
+            out_prev_span = None
+        final = dict(
+            state=dict(state) if state is not None else None,
+            d=d,
+            up=dict(up),
+            dn=dict(dn),
+            last_dir=last_dir,
+            last_ext=last_ext,
+            last_dead=dict(last_dead) if last_dead is not None else None,
+            prev_no_new_span=out_prev_span,
+        )
+        if collect_trace:
+            return ev, snaps, trace, final
+        return ev, snaps, final
     if collect_trace:
         return ev, snaps, trace
     return ev, snaps
 
 
-def small_run(bars, park_min=1, frac_k=2):
-    """现行兼容入口：只返回事件和旧版快照。"""
-    return _small_run(bars, park_min, frac_k)
+def small_run(bars, park_min=1, frac_k=2, start=0, init=None, return_state=False,
+              prices=None):
+    """现行兼容入口：只返回事件和旧版快照。prices=(H,L) 可复用调用方已算好的价格域。"""
+    return _small_run(bars, park_min, frac_k, start=start, init=init,
+                      return_state=return_state, prices=prices)
 
 
-def small_run_trace(bars, park_min=1, frac_k=2):
+def small_run_trace(bars, park_min=1, frac_k=2, start=0, init=None, return_state=False,
+                    prices=None):
     """返回事件、旧版快照和 O7 Service 所需的逐 bar Core trace。"""
-    return _small_run(bars, park_min, frac_k, collect_trace=True)
+    return _small_run(bars, park_min, frac_k, collect_trace=True,
+                      start=start, init=init, return_state=return_state,
+                      prices=prices)
 
 
-def small_waves(ev):
+def small_waves(ev, tail=None):
     """事件流 -> 小波段列表（b/d 为 bar 下标，d=None 表示数据结束时仍活着）。
-    每条小波段带 hl = 它的 HL(m) / LH(m)（出生守护点记第 1 个，之后每确认一个新的加 1）。"""
+    每条小波段带 hl = 它的 HL(m) / LH(m)（出生守护点记第 1 个，之后每确认一个新的加 1）。
+    E-1 续算：tail 为边界上最后一条小波段（其出生早于续算起点），新事件继续作用在它上面。"""
     sw, cur = [], None
+    if tail is not None:
+        cur = dict(tail)
+        sw.append(cur)
     for e in ev:
         if e['kind'] == 'born':
             cur = dict(dir=e['dir'], b=e['i'], d=None, guard=e['guard'], n=1,
@@ -224,17 +276,32 @@ def big_final_span(w, snaps):
     return prev['no_new_span'] if prev is not None else 0
 
 
-def big_run(H, L, SW):
+def big_run(H, L, SW, start=0, init=None, return_state=False):
     """大波段从小波段推（八步 + 已签细则；前顶 = 上一条同向小波段）。
 
     返回 (bigs, alive)。每条 big：dir, b, since, d, guard, cnt, nsw, by_kill, ext,
     sw(小波段下标), moves(换位记录), newbars, tops, cnt0。
     b = 出生那根（倒算继承时早于 since，只作追溯起点）；since = 可知日（P28）：
       非倒算的波段 since = b；倒算继承的波段 since = 旧大波段死的那根，这天之前它不存在。
+
+    E-1 续算（2026-12-05）：SW 可传截断列表（下标 0 = 边界上最后一条小波段，其后为新根
+    生成的波段）；init 提供 k / big / tops / pend_top_idx / pend_guard / maxtop_idx。
+    此时 bigs 只含本次新增死亡的波段；return_state 追加导出终态。
     """
+    if start > 0 and init is None:
+        raise ValueError("start > 0 requires init")
     n = len(H)
     bigs, big, tops, pend, maxtop, k = [], None, [], None, None, -1
-    for i in range(n):
+    if init is not None:
+        k = init['k']
+        big = dict(init['big']) if init['big'] is not None else None
+        tops = [tuple(t) for t in init['tops']]
+        pend_idx = init['pend_top_idx']
+        pend = ((tops[pend_idx], init['pend_guard'])
+                if pend_idx is not None else None)
+        maxtop_idx = init['maxtop_idx']
+        maxtop = tops[maxtop_idx] if maxtop_idx is not None else None
+    for i in range(start, n):
         if k + 1 < len(SW) and SW[k + 1]['b'] == i:
             k += 1
             w = SW[k]
@@ -284,10 +351,25 @@ def big_run(H, L, SW):
             big['tops'].append(dict(j=j, price=top[1], n=top[2], is_max=is_max))
             if is_max:
                 maxtop = top
+    if return_state:
+        pend_idx = None
+        if pend is not None:
+            pend_idx = next((j for j, t in enumerate(tops) if t is pend[0]), None)
+            if pend_idx is None:
+                raise ValueError("pend top is not in tops")
+        max_idx = None
+        if maxtop is not None:
+            max_idx = next((j for j, t in enumerate(tops) if t is maxtop), None)
+            if max_idx is None:
+                raise ValueError("maxtop is not in tops")
+        return bigs, big, dict(k=k, big=big, tops=[list(t) for t in tops],
+                               pend_top_idx=pend_idx,
+                               pend_guard=(pend[1] if pend is not None else None),
+                               maxtop_idx=max_idx)
     return bigs, big
 
 
-def big_snaps(H, L, bigs, alive=None):
+def big_snaps(H, L, bigs, alive=None, start=0, init=None, return_fold=False):
     """大波段逐 bar 快照，按时点（P28）。每根 dict(dir, n, no_new_span, wave_age, hl_count, phase)；
     没有大波段状态的 bar 为 None。
 
@@ -299,10 +381,16 @@ def big_snaps(H, L, bigs, alive=None):
     活到数据末的波段（alive）写到最后一根。
     hl_count = 大波段的 HL(m) / LH(m)：1 + 到这根为止已确认的换位次数（P30 补齐输出）；
     phase = 同层三态（见 phase()）。
+
+    E-1 续算：waves[0]（边界活波段，b < start）可用 init=(ext,cnt,span,last_new,last_hl,mi)
+    从 start 续折；start 之前的快照保持 None。return_fold 时导出末态折叠（alive 为 None 则 None）。
     """
+    if start > 0 and init is not None and not bigs and alive is None:
+        raise ValueError("start > 0 with init requires a wave")
     n = len(H)
     snaps = [None] * n
-    for w in bigs + ([alive] if alive is not None else []):
+    waves = bigs + ([alive] if alive is not None else [])
+    for wi, w in enumerate(waves):
         P = H if w['dir'] == 'UP' else L
         Q = L if w['dir'] == 'UP' else H
         up = w['dir'] == 'UP'
@@ -311,7 +399,12 @@ def big_snaps(H, L, bigs, alive=None):
         ext = P[w['b']]
         cnt = span = 0
         mv, mi, last_new, last_hl = w['moves'], 0, w['b'], w['b']
-        for i in range(w['b'], end + 1):
+        begin = w['b']
+        if wi == 0 and init is not None and w['b'] < start:
+            ext, cnt, span = init["ext"], init["cnt"], init["span"]
+            last_new, last_hl, mi = init["last_new"], init["last_hl"], init["mi"]
+            begin = start
+        for i in range(begin, end + 1):
             refresh = i == w['b'] or (P[i] > ext if up else P[i] < ext)
             if refresh:
                 ext = P[i]
@@ -324,9 +417,15 @@ def big_snaps(H, L, bigs, alive=None):
                 t = mv[mi]['top'][0]
                 last_hl = (min if up else max)(range(t, mv[mi]['i'] + 1), key=lambda x: Q[x])
                 mi += 1
-            if i >= w['since'] and i != d:
+            if i >= w['since'] and i != d and i >= start:
                 snaps[i] = dict(dir=w['dir'], n=cnt, no_new_span=span, wave_age=i - w['b'], hl_count=1 + mi,
                                 phase=phase(span, last_hl, last_new))
+    if return_fold:
+        fold = None
+        if alive is not None:
+            fold = dict(ext=ext, cnt=cnt, span=span, last_new=last_new,
+                        last_hl=last_hl, mi=mi)
+        return snaps, fold
     return snaps
 
 

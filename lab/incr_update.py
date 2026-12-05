@@ -18,27 +18,33 @@
     python lab/incr_update.py ... --limit 20          # 20 只 smoke
     python lab/incr_update.py ... --resume            # 中断后续跑
     python lab/incr_update.py ... --no-rank           # 跳过分位池（smoke 用）
+    python lab/incr_update.py ... --snapshots data/state/snapshots
+                                                      # E-1 续算（缺快照/边界/版本不符自动回退）
 
-依赖：Python 3.13 标准库，无第三方；引擎调用 malf/service.py（v1.2）。
+依赖：Python 3.13 标准库，无第三方；引擎调用 malf/service.py（v1.3）。
 
 边界（已知且有意）：
 - 上轮 JSONL 只读，不重写；本轮只产出 delta_*.jsonl。合并视图由调用方按 (symbol, bar_dt, layer) 拼接。
 - "无新增根"的标的只报数量，不区分停牌 / 退市（日线数据本身无法区分，需上市元数据）。
-- 引擎无状态快照，有新增根的标的需整只回放，再按末根截取；这是当前算力下界，见 TODO IN-1b。
+- 无 --snapshots 时仍整只回放（有新增根的标的），这是传统路径，也是快照路径的回退路径。
+- --snapshots 时快照末根必须等于上轮末根，否则回退（防止重发已输出过的记录）。
 """
 import argparse
 import json
 import os
 import sys
+import time
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 sys.path.insert(0, os.path.join(ROOT, "lab"))
 
 from malf.service import (SERVICE_VERSION, build_rank_pools, build_wave_positions,
-                          write_run_metadata)
+                          build_wave_positions_resume, write_run_metadata)
+from malf import snapshot as snapshot_mod
 from build_service_history import (OrderedJsonlWriter, build_pools, group_spans,
-                                   _read_json, _write_json_atomic)
+                                   _read_json, _write_json_atomic,
+                                   _scan_snapshot_entries)
 
 
 def _json_string_field(line, key):
@@ -164,7 +170,11 @@ def _write_manifest(out_dir, manifest):
 
 
 def emit_delta(args, spans, prev_index, delta, out_dir):
-    """对"有新增根"的标的整只回放，只写末根之后的记录；输出到 delta JSONL。"""
+    """对"有新增根"的标的算增量：只写末根之后的记录。
+
+    --snapshots（E-1）：优先从快照续算；边界/版本/缺失任一不符即回退整只回放并重建快照。
+    回退原因逐类计数写入 manifest 与 run_metadata——快照只影响速度，不影响读数。
+    """
     by_symbol = {row["symbol"]: row for row in delta["extended"]}
     targets = [span for span in spans
                if span[0] in by_symbol or span[0] in set(delta["new_symbols"])]
@@ -174,12 +184,23 @@ def emit_delta(args, spans, prev_index, delta, out_dir):
     metadata_path = os.path.join(out_dir, "delta_metadata.json")
 
     stats = dict(record_count=0, symbol_count=0, first_bar_dt=None, last_bar_dt=None,
-                 rank_pool=None)
+                 rank_pool=None, engine_seconds=0.0, snapshots_written=0)
     rank_pools = None
     if not args.no_rank:
         pool_stats = dict(rank_pool=None)
         rank_pools = build_pools(args.bars, pool_stats, spans)
         stats["rank_pool"] = pool_stats["rank_pool"]
+
+    entries = {}
+    if args.snapshots:
+        os.makedirs(args.snapshots, exist_ok=True)
+        if args.resume and os.path.exists(os.path.join(out_dir, "incr_checkpoint.json")):
+            entries = _scan_snapshot_entries(args.snapshots)
+        else:
+            existing = snapshot_mod.read_manifest(args.snapshots)
+            if existing is not None and not snapshot_mod.version_mismatches(existing):
+                entries = dict(existing.get("symbols") or {})
+    fallbacks = dict(no_snapshot=0, boundary=0, version=0, error=0)
 
     resume = bool(args.resume and os.path.exists(checkpoint_path)
                   and os.path.exists(temp_jsonl))
@@ -189,6 +210,8 @@ def emit_delta(args, spans, prev_index, delta, out_dir):
             raise SystemExit("checkpoint belongs to a different run/input")
         if checkpoint.get("limit") != args.limit:
             raise SystemExit("checkpoint limit mismatch")
+        if checkpoint.get("snapshots") != args.snapshots:
+            raise SystemExit("checkpoint snapshots dir mismatch")
         stats.update(checkpoint["stats"])
         with open(temp_jsonl, "r+b") as stream:
             stream.truncate(checkpoint["bytes"])
@@ -205,6 +228,8 @@ def emit_delta(args, spans, prev_index, delta, out_dir):
 
     extra = dict(rank_injected=rank_pools is not None, rank_pool=stats["rank_pool"],
                  resumed=resume, mode="delta", prev_run=args.prev_run)
+    if args.snapshots:
+        extra["snapshot_dir"] = args.snapshots
     try:
         for index in range(start_index, len(targets)):
             symbol = targets[index][0]
@@ -219,9 +244,43 @@ def emit_delta(args, spans, prev_index, delta, out_dir):
                         break
                     f = line.decode("utf-8").rstrip("\r\n").split(",")
                     bars.append((f[1], float(f[2]), float(f[3]), float(f[4]), float(f[5])))
-            records = build_wave_positions(
-                symbol, bars, source_run_id=args.source_run_id, run_id=args.run_id,
-                rank_pools=rank_pools)
+            started = time.time()
+            if args.snapshots:
+                snapshot = snapshot_mod.load_snapshot(args.snapshots, symbol)
+                reason = None
+                if snapshot is None:
+                    reason = "no_snapshot"
+                elif snapshot.get("symbol") != symbol:
+                    reason = "boundary"
+                elif snapshot_mod.version_mismatches(snapshot):
+                    reason = "version"
+                elif (snapshot["last_bar_dt"] != prev_last
+                      or snapshot["bar_count"] > len(bars)
+                      or bars[snapshot["bar_count"] - 1][0] != snapshot["last_bar_dt"]):
+                    reason = "boundary"
+                records = None
+                if reason is None:
+                    try:
+                        records, snapshot_new = build_wave_positions_resume(
+                            symbol, bars, snapshot, source_run_id=args.source_run_id,
+                            run_id=args.run_id, rank_pools=rank_pools)
+                    except ValueError:
+                        reason = "error"
+                if reason is not None:
+                    fallbacks[reason] += 1
+                    records, snapshot_new = build_wave_positions(
+                        symbol, bars, source_run_id=args.source_run_id,
+                        run_id=args.run_id, rank_pools=rank_pools, collect_snapshot=True)
+                stats["engine_seconds"] += time.time() - started
+                snapshot_mod.write_snapshot(args.snapshots, snapshot_new)
+                stats["snapshots_written"] += 1
+                entries[symbol] = dict(bar_count=snapshot_new["bar_count"],
+                                       last_bar_dt=snapshot_new["last_bar_dt"])
+            else:
+                records = build_wave_positions(
+                    symbol, bars, source_run_id=args.source_run_id, run_id=args.run_id,
+                    rank_pools=rank_pools)
+                stats["engine_seconds"] += time.time() - started
             emitted = [r for r in records if prev_last is None or r["bar_dt"] > prev_last]
             for record in emitted:
                 writer.write(record)
@@ -239,11 +298,18 @@ def emit_delta(args, spans, prev_index, delta, out_dir):
                       (stats["symbol_count"], stats["record_count"]), flush=True)
             _write_json_atomic(checkpoint_path, dict(
                 run_id=args.run_id, bars_path=args.bars, limit=args.limit,
+                snapshots=args.snapshots,
                 next_index=index + 1, bytes=writer.tell(),
                 last_order_key=list(writer.previous) if writer.previous else None,
                 stats={k: stats[k] for k in
                        ("record_count", "symbol_count", "first_bar_dt", "last_bar_dt")}))
         writer.close()
+        if args.snapshots:
+            snapshot_mod.write_manifest(args.snapshots, entries, run_id=args.run_id)
+            extra["snapshot_count"] = len(entries)
+            extra["snapshot_fallback"] = dict(fallbacks)
+            stats["fallback"] = dict(fallbacks)
+        extra["engine_seconds"] = round(stats["engine_seconds"], 3)
         temp_metadata = metadata_path + ".tmp"
         write_run_metadata(
             temp_metadata, source_run_id=args.source_run_id, run_id=args.run_id,
@@ -272,6 +338,8 @@ def main():
     parser.add_argument("--limit", type=int, default=None, help="只处理前 N 只（smoke）")
     parser.add_argument("--resume", action="store_true")
     parser.add_argument("--no-rank", action="store_true")
+    parser.add_argument("--snapshots", default=None,
+                        help="E-1：快照目录；优先续算，边界/版本不符自动回退整只回放")
     args = parser.parse_args()
 
     os.makedirs(args.out, exist_ok=True)
@@ -307,9 +375,11 @@ def main():
     if args.manifest_only:
         return
     stats = emit_delta(args, spans, prev_index, delta, args.out)
-    print("delta records=%d symbols=%d dates=%s..%s" % (
+    print("delta records=%d symbols=%d dates=%s..%s engine_seconds=%.2f" % (
         stats["record_count"], stats["symbol_count"],
-        stats["first_bar_dt"], stats["last_bar_dt"]))
+        stats["first_bar_dt"], stats["last_bar_dt"], stats["engine_seconds"]))
+    if stats.get("fallback"):
+        print("snapshot fallback=%s" % (stats["fallback"],))
 
 
 if __name__ == "__main__":

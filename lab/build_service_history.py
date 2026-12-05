@@ -38,6 +38,7 @@ sys.path.insert(0, ROOT)
 from malf.service import (WAVE_POSITION_KEYS, build_rank_pools, build_wave_positions,
                           collect_dead_waves, validate_wave_position,
                           write_run_metadata)
+from malf import snapshot as snapshot_mod
 
 
 def group_spans(path):
@@ -106,14 +107,27 @@ def _init_worker(pools):
 
 
 def _pass2_task(task):
-    """一个 symbol 的 pass2 计算单元：读该股 bars → build_wave_positions。"""
-    input_path, span, source_run_id, run_id = task
+    """一个 symbol 的 pass2 计算单元：读该股 bars → build_wave_positions。
+
+    E-1：snapshots_dir 非空时同一次运行导出快照（原子写），并回传 manifest 条目。
+    """
+    input_path, span, source_run_id, run_id, snapshots_dir = task
     bars = list(iter_group_bars(input_path, span))
-    records = build_wave_positions(
-        span[0], bars, source_run_id=source_run_id, run_id=run_id, rank_pools=_POOLS)
+    if snapshots_dir is None:
+        records = build_wave_positions(
+            span[0], bars, source_run_id=source_run_id, run_id=run_id, rank_pools=_POOLS)
+        entry = None
+    else:
+        records, snapshot = build_wave_positions(
+            span[0], bars, source_run_id=source_run_id, run_id=run_id,
+            rank_pools=_POOLS, collect_snapshot=True)
+        snapshot_mod.write_snapshot(snapshots_dir, snapshot)
+        entry = dict(span=span[0], bar_count=snapshot["bar_count"],
+                     last_bar_dt=snapshot["last_bar_dt"])
     return (span[0], records,
             bars[0][0] if bars else None,
-            bars[-1][0] if bars else None)
+            bars[-1][0] if bars else None,
+            entry)
 
 
 class OrderedJsonlWriter:
@@ -163,16 +177,35 @@ def _write_json_atomic(path, obj):
     os.replace(temp, path)
 
 
+def _scan_snapshot_entries(directory):
+    """manifest 缺失/过期时，从目录内快照文件重建条目（只取 bar_count / last_bar_dt）。"""
+    entries = {}
+    if not os.path.isdir(directory):
+        return entries
+    for name in os.listdir(directory):
+        if not name.endswith(".json") or name == snapshot_mod.MANIFEST_NAME:
+            continue
+        try:
+            snapshot = snapshot_mod.read_snapshot(os.path.join(directory, name))
+        except (OSError, ValueError):
+            continue
+        entries[snapshot["symbol"]] = dict(bar_count=snapshot["bar_count"],
+                                           last_bar_dt=snapshot["last_bar_dt"])
+    return entries
+
+
 def _stats_snapshot(stats):
     return {key: stats[key] for key in
             ("record_count", "symbol_count", "first_bar_dt", "last_bar_dt")}
 
 
 def run_pass2(input_path, spans, start_index, writer, stats, source_run_id, run_id,
-              rank_pools, checkpoint_path, no_rank, limit, workers=1):
+              rank_pools, checkpoint_path, no_rank, limit, workers=1,
+              snapshots_dir=None, entries=None):
     if workers > 1:
         _run_pass2_parallel(input_path, spans, start_index, writer, stats, source_run_id,
-                            run_id, rank_pools, checkpoint_path, no_rank, limit, workers)
+                            run_id, rank_pools, checkpoint_path, no_rank, limit, workers,
+                            snapshots_dir=snapshots_dir, entries=entries)
         return
     for idx in range(start_index, len(spans)):
         symbol = spans[idx][0]
@@ -187,8 +220,16 @@ def run_pass2(input_path, spans, start_index, writer, stats, source_run_id, run_
                 stats["last_bar_dt"] = date
             else:
                 stats["last_bar_dt"] = max(stats["last_bar_dt"], date)
-        records = build_wave_positions(
-            symbol, bars, source_run_id=source_run_id, run_id=run_id, rank_pools=rank_pools)
+        if snapshots_dir is None:
+            records = build_wave_positions(
+                symbol, bars, source_run_id=source_run_id, run_id=run_id, rank_pools=rank_pools)
+        else:
+            records, snapshot = build_wave_positions(
+                symbol, bars, source_run_id=source_run_id, run_id=run_id,
+                rank_pools=rank_pools, collect_snapshot=True)
+            snapshot_mod.write_snapshot(snapshots_dir, snapshot)
+            entries[symbol] = dict(bar_count=snapshot["bar_count"],
+                                   last_bar_dt=snapshot["last_bar_dt"])
         for record in records:
             writer.write(record)
         stats["symbol_count"] += 1
@@ -211,15 +252,19 @@ def run_pass2(input_path, spans, start_index, writer, stats, source_run_id, run_
 
 
 def _run_pass2_parallel(input_path, spans, start_index, writer, stats, source_run_id,
-                        run_id, rank_pools, checkpoint_path, no_rank, limit, workers):
+                        run_id, rank_pools, checkpoint_path, no_rank, limit, workers,
+                        snapshots_dir=None, entries=None):
     """并行 pass2：按 symbol 切分，pool.imap 保序返回，逐只写盘 + 落 checkpoint。"""
-    tasks = [(input_path, spans[idx], source_run_id, run_id)
+    tasks = [(input_path, spans[idx], source_run_id, run_id, snapshots_dir)
              for idx in range(start_index, len(spans))]
     context = mp.get_context("spawn")
     with context.Pool(workers, initializer=_init_worker, initargs=(rank_pools,)) as pool:
-        for offset, (_symbol, records, first_dt, last_dt) in enumerate(
+        for offset, (_symbol, records, first_dt, last_dt, entry) in enumerate(
                 pool.imap(_pass2_task, tasks, chunksize=1)):
             idx = start_index + offset
+            if entry is not None:
+                entries[entry["span"]] = dict(bar_count=entry["bar_count"],
+                                              last_bar_dt=entry["last_bar_dt"])
             if first_dt is not None:
                 stats["first_bar_dt"] = (first_dt if stats["first_bar_dt"] is None
                                          else min(stats["first_bar_dt"], first_dt))
@@ -260,9 +305,13 @@ def main():
                         help="skip pass 1 and leave update_rank / stagnation_rank null")
     parser.add_argument("--workers", type=int, default=1,
                         help="pass2 并行 worker 数（multiprocessing spawn；默认 1 = 顺序）")
+    parser.add_argument("--snapshots", default=None,
+                        help="E-1：快照目录（每标的 <symbol>.json + manifest）；与 --workers 兼容")
     args = parser.parse_args()
 
     os.makedirs(args.output_dir, exist_ok=True)
+    if args.snapshots:
+        os.makedirs(args.snapshots, exist_ok=True)
     jsonl_path = os.path.join(args.output_dir, "wave_positions.jsonl")
     metadata_path = os.path.join(args.output_dir, "run_metadata.json")
     checkpoint_path = os.path.join(args.output_dir, "pass2_checkpoint.json")
@@ -292,6 +341,9 @@ def main():
         if checkpoint.get("limit") != args.limit:
             raise SystemExit("checkpoint limit %s != current limit %s"
                              % (checkpoint.get("limit"), args.limit))
+        if checkpoint.get("snapshots") != args.snapshots:
+            raise SystemExit("checkpoint snapshots dir mismatch: %s"
+                             % checkpoint.get("snapshots"))
         stats.update(checkpoint["stats"])
         with open(temp_jsonl, "r+b") as stream:
             stream.truncate(checkpoint["bytes"])
@@ -308,20 +360,43 @@ def main():
         start_index = 0
         writer = OrderedJsonlWriter(temp_jsonl, resume=False)
 
+    entries = {}
+    if args.snapshots:
+        existing = snapshot_mod.read_manifest(args.snapshots)
+        if resume:
+            entries = _scan_snapshot_entries(args.snapshots)
+            print("snapshot entries scanned=%d" % len(entries), flush=True)
+        elif existing is not None and not snapshot_mod.version_mismatches(existing):
+            entries = dict(existing.get("symbols") or {})
+        else:
+            if existing is not None:
+                print("snapshot manifest version mismatch; entries reset", flush=True)
+            else:
+                entries = _scan_snapshot_entries(args.snapshots)
+
     # limit is stored so a later resume cannot silently change the universe.
     _write_json_atomic(checkpoint_path, dict(
         run_id=args.run_id, input_path=args.input_path, no_rank=args.no_rank,
-        limit=args.limit, next_index=start_index, bytes=writer.tell(),
+        limit=args.limit, snapshots=args.snapshots,
+        next_index=start_index, bytes=writer.tell(),
         last_order_key=None, stats=_stats_snapshot(stats)))
 
     extra = dict(rank_injected=rank_pools is not None, rank_pool=stats["rank_pool"],
                  rank_rule="malf/percentile.py ExpandingPool; same level+direction, dd<=bar date, MIN_POOL=30",
                  resumed=resume, workers=args.workers)
+    if args.snapshots:
+        extra["snapshot_dir"] = args.snapshots
     try:
         run_pass2(args.input_path, spans, start_index, writer, stats,
                   args.source_run_id, args.run_id, rank_pools, checkpoint_path,
-                  args.no_rank, args.limit, workers=args.workers)
+                  args.no_rank, args.limit, workers=args.workers,
+                  snapshots_dir=args.snapshots, entries=entries)
         writer.close()
+        if args.snapshots:
+            extra["snapshot_count"] = len(entries)
+            snapshot_mod.write_manifest(args.snapshots, entries, run_id=args.run_id)
+            print("snapshots=%d manifest=%s" % (
+                len(entries), snapshot_mod.manifest_path(args.snapshots)), flush=True)
         write_run_metadata(
             temp_metadata,
             source_run_id=args.source_run_id,
