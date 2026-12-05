@@ -79,7 +79,9 @@ def main():
     command = [sys.executable, "lab/incr_update.py", "--prev-run", args.prev_run,
                "--bars", nextday, "--out", delta_dir, "--run-id",
                "e1-incr-timing-%s" % stamp, "--source-run-id", "e1-incr-timing",
-               "--no-rank", "--snapshots", timing_snapshots]
+               "--no-rank", "--snapshots", timing_snapshots,
+               # IN-4：指纹落在本 run 目录，避免污染生产 data/state/input_fingerprint.json
+               "--fingerprint", os.path.join(out_dir, "input_fingerprint.json")]
     started = time.time()
     process = subprocess.run(command, cwd=ROOT, capture_output=True, text=True)
     wall = time.time() - started

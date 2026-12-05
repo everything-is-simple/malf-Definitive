@@ -28,8 +28,13 @@
 - "无新增根"的标的只报数量，不区分停牌 / 退市（日线数据本身无法区分，需上市元数据）。
 - 无 --snapshots 时仍整只回放（有新增根的标的），这是传统路径，也是快照路径的回退路径。
 - --snapshots 时快照末根必须等于上轮末根，否则回退（防止重发已输出过的记录）。
+- IN-4（2026-12-05）：增量前先过三道闸——历史段被改（复权口径变更 / 数据修订）、数据倒退、
+  未来日期。任一触发即 SystemExit(2)，**不写任何产物**，stderr 给出全量命令。
+  指纹默认 `data/state/input_fingerprint.json`；全量重跑后须 `--rebuild-fingerprint`。
+  `--limit` 与 `--manifest-only` 只校验不落指纹（避免用部分标的覆盖全量基线）。
 """
 import argparse
+import hashlib
 import json
 import os
 import sys
@@ -45,6 +50,7 @@ from malf import snapshot as snapshot_mod
 from build_service_history import (OrderedJsonlWriter, build_pools, group_spans,
                                    _read_json, _write_json_atomic,
                                    _scan_snapshot_entries)
+import input_fingerprint
 
 
 def _json_string_field(line, key):
@@ -71,12 +77,24 @@ def _parse_line_symbol_date(line):
 
 
 def prev_last_bar(prev_run_dir, cache_path=None):
-    """上一轮每个标的的最大 bar_dt。文件按 symbol 连续、日期升序，故每段末行即最大。"""
+    """上一轮每个标的的最大 bar_dt。文件按 symbol 连续、日期升序，故每段末行即最大。
+
+    cache_path 给定时按 (size, mtime_ns) 校验后复用——64GB JSONL 重扫约 5 分钟，
+    缓存命中后为毫秒级。JSONL 一变（size 或 mtime 变）即重扫，不做模糊匹配。
+    """
     jsonl = os.path.join(prev_run_dir, "wave_positions.jsonl")
     if not os.path.exists(jsonl):
         raise SystemExit("prev run has no wave_positions.jsonl: %s" % prev_run_dir)
+    stat = os.stat(jsonl)
+    stamp = dict(path=os.path.abspath(jsonl), size=stat.st_size, mtime_ns=stat.st_mtime_ns)
     if cache_path and os.path.exists(cache_path):
-        return _read_json(cache_path)
+        try:
+            cached = _read_json(cache_path)
+        except (ValueError, OSError):
+            cached = None
+        if isinstance(cached, dict) and cached.get("stamp") == stamp \
+                and isinstance(cached.get("index"), dict) and cached["index"]:
+            return cached["index"]
     index = {}
     prev_symbol = None
     with open(jsonl, encoding="utf-8") as stream:
@@ -90,41 +108,77 @@ def prev_last_bar(prev_run_dir, cache_path=None):
             index[symbol] = date if date > index[symbol] else index[symbol]
     if not index:
         raise SystemExit("prev run JSONL is empty: %s" % jsonl)
+    if cache_path:
+        try:
+            _write_json_atomic(cache_path, dict(stamp=stamp, index=index))
+        except OSError:
+            pass  # 缓存只是加速，写不进去不影响正确性
     return index
 
 
-def scan_input(input_path, spans, prev_index, complete_universe=True):
-    """按标的比对：新增根数、首末日期；分出新股 / 有新增 / 无新增。"""
+def scan_input(input_path, spans, prev_index, complete_universe=True, today=None,
+               want_fingerprint=False):
+    """按标的比对：新增根数、首末日期；分出新股 / 有新增 / 无新增。
+
+    IN-4（2026-12-05）一次扫描顺带产出三样东西，不再二次读库：
+    - fingerprint：该标的历史段（date <= 上轮末根）的 SHA256（见 lab/input_fingerprint.py）；
+    - regressed：本轮末根早于上轮末根（数据倒退）；
+    - future：出现晚于 today 的根（today 为 None 时不查）。
+    """
     extended, fresh, stale = [], [], []
     new_rows = 0
     delta_first = delta_last = None
+    regressed, future = [], []
+    fingerprints = {}
     present = {span[0] for span in spans}
-    for symbol, start, end in spans:
-        prev_last = prev_index.get(symbol)
-        count = 0
-        last = None
-        with open(input_path, "rb") as stream:
+    with open(input_path, "rb") as stream:
+        for symbol, start, end in spans:
+            if want_fingerprint and symbol in fingerprints:
+                raise SystemExit(
+                    "输入 CSV 不满足『按 symbol 连续』约定：%s 出现多个段；"
+                    "指纹会被后段覆盖，请先归并输入" % symbol)
+            prev_last = prev_index.get(symbol)
+            count = 0
+            last = None
+            hasher = hashlib.sha256()
+            hist_rows = 0
             stream.seek(start)
             while stream.tell() < end:
                 line = stream.readline()
                 if not line:
                     break
-                fields = line.decode("utf-8").rstrip("\r\n").split(",")
-                date = fields[1]
-                last = date if last is None else max(last, date)
+                raw = line.rstrip(b"\r\n")
+                if not raw:
+                    continue
+                fields = raw.split(b",")
+                date = fields[1].decode("utf-8")
+                last = date if last is None else (date if date > last else last)
+                if today is not None and date > today:
+                    if symbol not in future:
+                        future.append(symbol)
                 if prev_last is None or date > prev_last:
                     count += 1
                     delta_first = date if delta_first is None else min(delta_first, date)
                     delta_last = date if delta_last is None else max(delta_last, date)
-        if prev_last is None:
-            fresh.append(symbol)
-            new_rows += count
-        elif count:
-            extended.append(dict(symbol=symbol, new_rows=count,
-                                 prev_last_bar_dt=prev_last, last_bar_dt=last))
-            new_rows += count
-        else:
-            stale.append(dict(symbol=symbol, last_bar_dt=prev_last))
+                else:
+                    hasher.update(raw)
+                    hasher.update(b"\n")
+                    hist_rows += 1
+            if want_fingerprint:
+                fingerprints[symbol] = dict(hist_sha256=hasher.hexdigest(),
+                                            hist_rows=hist_rows,
+                                            prev_last_bar_dt=prev_last)
+            if prev_last is not None and last is not None and last < prev_last:
+                regressed.append(symbol)
+            if prev_last is None:
+                fresh.append(symbol)
+                new_rows += count
+            elif count:
+                extended.append(dict(symbol=symbol, new_rows=count,
+                                     prev_last_bar_dt=prev_last, last_bar_dt=last))
+                new_rows += count
+            else:
+                stale.append(dict(symbol=symbol, last_bar_dt=prev_last))
     if complete_universe:
         for symbol in prev_index:
             if symbol not in present:
@@ -134,7 +188,23 @@ def scan_input(input_path, spans, prev_index, complete_universe=True):
                 no_new_bars=sorted(stale, key=lambda x: x["symbol"]),
                 new_rows=new_rows,
                 delta_first_bar_dt=delta_first,
-                delta_last_bar_dt=delta_last)
+                delta_last_bar_dt=delta_last,
+                fingerprint=(dict(symbols=fingerprints,
+                                  regressed=sorted(regressed),
+                                  future=sorted(future)) if want_fingerprint else None),
+                regressed=sorted(regressed),
+                future=sorted(future))
+
+
+def _boundary_text(boundary):
+    """manifest 的边界摘要：只由输入事实决定，同一天同输入必须可复现。"""
+    if not boundary:
+        return "未校验"
+    if boundary.get("skipped"):
+        return "未校验（--no-boundary）"
+    if not boundary.get("ok"):
+        return "未通过：%s" % "；".join(boundary.get("blocked_by") or [])
+    return "通过（历史段未变；新股 %d 只）" % len(boundary.get("appeared") or [])
 
 
 def _write_manifest(out_dir, manifest):
@@ -155,6 +225,7 @@ def _write_manifest(out_dir, manifest):
         "| 无新增根标的（停牌或退市，数据无法区分） | %s |" % len(manifest["delta"]["no_new_bars"]),
         "| 增量日期区间 | %s .. %s |" % (
             manifest["delta"]["delta_first_bar_dt"], manifest["delta"]["delta_last_bar_dt"]),
+        "| 输入边界（IN-4） | %s |" % _boundary_text(manifest.get("boundary")),
         "",
         "## 复现",
         "",
@@ -340,6 +411,14 @@ def main():
     parser.add_argument("--no-rank", action="store_true")
     parser.add_argument("--snapshots", default=None,
                         help="E-1：快照目录；优先续算，边界/版本不符自动回退整只回放")
+    parser.add_argument("--fingerprint", default=None,
+                        help="IN-4：输入指纹路径（默认 data/state/input_fingerprint.json）")
+    parser.add_argument("--today", default=None,
+                        help="IN-4 闸三上限日期 YYYY-MM-DD（默认系统当天）")
+    parser.add_argument("--rebuild-fingerprint", action="store_true",
+                        help="IN-4：跳过校验直接重建指纹（全量重跑后必做）")
+    parser.add_argument("--no-boundary", action="store_true",
+                        help="IN-4：跳过边界校验（仅供历史脚本复现，勿用于生产）")
     args = parser.parse_args()
 
     os.makedirs(args.out, exist_ok=True)
@@ -348,11 +427,41 @@ def main():
         raise SystemExit("prev run service_version=%s != current %s; run a full rebuild first"
                          % (prev_meta.get("service_version"), SERVICE_VERSION))
 
-    prev_index = prev_last_bar(args.prev_run)
+    # 上轮末根索引缓存放 data/state（不写进产物 run 目录，保持基线只读）
+    prev_index = prev_last_bar(
+        args.prev_run,
+        cache_path=os.path.join(ROOT, "data", "state", "prev_index_cache.json"))
     spans = sorted(group_spans(args.bars))
     if args.limit is not None:
         spans = spans[:args.limit]
-    delta = scan_input(args.bars, spans, prev_index, complete_universe=args.limit is None)
+
+    # IN-4 三道闸：历史段被改 / 数据倒退 / 未来日期。不通过就中止，不写任何产物。
+    # 注意：manifest 的 boundary 段只放"输入事实"（同一天同输入必须逐字节可复现），
+    # 不放 first_run / summary 这类运行态字段。
+    fingerprint_path = args.fingerprint or input_fingerprint.default_path(ROOT)
+    today = args.today or time.strftime("%Y-%m-%d")
+    want_fp = not args.no_boundary
+    delta = scan_input(args.bars, spans, prev_index,
+                       complete_universe=args.limit is None,
+                       today=today if want_fp else None,
+                       want_fingerprint=want_fp)
+
+    boundary = dict(skipped=bool(args.no_boundary), fingerprint_path=fingerprint_path,
+                    today=today, ok=True, blocked_by=[], changed=[], vanished=[],
+                    regressed=[], future=[], appeared=[])
+    if want_fp:
+        old_fp = None if args.rebuild_fingerprint else input_fingerprint.load(fingerprint_path)
+        report = input_fingerprint.guard(old_fp, delta["fingerprint"], prev_index, today=today)
+        boundary.update(ok=report["ok"], blocked_by=report["blocked_by"],
+                        changed=report["changed"], vanished=report["vanished"],
+                        regressed=report["regressed"], future=report["future"],
+                        appeared=report["appeared"])
+        print("boundary: %s" % input_fingerprint.summary_line(report))
+        if not report["ok"]:
+            print(report["message"], file=sys.stderr)
+            # 不写 manifest（避免被当成"已出产物"），但留一份可机读的阻断记录
+            _write_json_atomic(os.path.join(args.out, "boundary_blocked.json"), report)
+            raise SystemExit(2)
 
     manifest = dict(
         run_id=args.run_id,
@@ -363,7 +472,8 @@ def main():
                   first_bar_dt=prev_meta["first_bar_dt"],
                   last_bar_dt=prev_meta["last_bar_dt"]),
         input=dict(symbol_count=len(spans)),
-        delta=delta,
+        boundary=boundary,
+        delta={k: v for k, v in delta.items() if k != "fingerprint"},
         reproduce=("python lab/incr_update.py --prev-run %s --bars %s --out %s "
                    "--run-id %s --source-run-id %s" % (
                        args.prev_run, args.bars, args.out, args.run_id, args.source_run_id)),
@@ -372,6 +482,12 @@ def main():
     print("manifest: new_rows=%d extended=%d new_symbols=%d no_new=%d" % (
         delta["new_rows"], len(delta["extended"]), len(delta["new_symbols"]),
         len(delta["no_new_bars"])))
+    # 指纹描述的是"输入 CSV 的历史段"，与是否跑引擎无关，故 --manifest-only 也落盘；
+    # --limit 只覆盖部分标的，绝不落盘（否则会用局部覆盖全量基线）。
+    if want_fp and args.limit is None:
+        payload = input_fingerprint.save(fingerprint_path, delta["fingerprint"],
+                                         run_id=args.run_id)
+        print("fingerprint: %s (%d symbols)" % (fingerprint_path, payload["symbol_count"]))
     if args.manifest_only:
         return
     stats = emit_delta(args, spans, prev_index, delta, args.out)

@@ -96,6 +96,8 @@ def main():
     prev_dir = os.path.join(out_dir, "prev_run")
     snap_out = os.path.join(out_dir, "incr_snapshot")
     trad_out = os.path.join(out_dir, "incr_traditional")
+    # IN-4：指纹落在本 run 目录，避免污染生产 data/state/input_fingerprint.json
+    fp_path = os.path.join(out_dir, "input_fingerprint.json")
 
     spans = group_spans(CSV)[:args.symbols]
     write_truncated(trunc, spans)
@@ -111,13 +113,14 @@ def main():
     line, seconds = run([sys.executable, "lab/incr_update.py", "--prev-run", prev_dir,
                          "--bars", CSV, "--out", snap_out, "--run-id", "e1-e2e-delta",
                          "--source-run-id", "e1-e2e-bars", "--no-rank",
-                         "--snapshots", snapshot_dir, "--limit", str(args.symbols)])
+                         "--snapshots", snapshot_dir, "--limit", str(args.symbols),
+                         "--fingerprint", fp_path])
     log.append(dict(step="incr_snapshot_path", last_line=line, seconds=round(seconds, 1)))
 
     line, seconds = run([sys.executable, "lab/incr_update.py", "--prev-run", prev_dir,
                          "--bars", CSV, "--out", trad_out, "--run-id", "e1-e2e-delta",
                          "--source-run-id", "e1-e2e-bars", "--no-rank",
-                         "--limit", str(args.symbols)])
+                         "--limit", str(args.symbols), "--fingerprint", fp_path])
     log.append(dict(step="incr_traditional_path", last_line=line, seconds=round(seconds, 1)))
 
     snap_file = os.path.join(snap_out, "delta_wave_positions.jsonl")

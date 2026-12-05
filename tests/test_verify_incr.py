@@ -61,7 +61,10 @@ class TestVerifyIncr(unittest.TestCase):
         subprocess.run([sys.executable, INCR, "--prev-run", self.base_run,
                         "--bars", self.full_csv, "--out", self.incr_run,
                         "--run-id", "incr-test", "--source-run-id", "src-test",
-                        "--no-rank"], cwd=ROOT, check=True, capture_output=True, text=True)
+                        "--no-rank",
+                        # IN-4：指纹指向本测试目录，不碰生产 data/state/input_fingerprint.json
+                        "--fingerprint", os.path.join(self.dir, "input_fingerprint.json")],
+                       cwd=ROOT, check=True, capture_output=True, text=True)
 
     def tearDown(self):
         self.temp.cleanup()

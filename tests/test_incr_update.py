@@ -75,10 +75,12 @@ class TestIncrUpdate(unittest.TestCase):
                         "--no-rank"], cwd=ROOT, check=True, capture_output=True, text=True)
 
     def _incr(self, extra=()):
+        # IN-4：指纹指向本测试目录，不碰生产 data/state/input_fingerprint.json
         return subprocess.run(
             [sys.executable, INCR, "--prev-run", self.base_run, "--bars", self.full_csv,
              "--out", self.incr_run, "--run-id", "incr-test",
-             "--source-run-id", "src-test", "--no-rank"] + list(extra),
+             "--source-run-id", "src-test", "--no-rank",
+             "--fingerprint", os.path.join(self.dir, "input_fingerprint.json")] + list(extra),
             cwd=ROOT, check=True, capture_output=True, text=True)
 
     def test_manifest_counts_and_delta_match_full_rebuild(self):
