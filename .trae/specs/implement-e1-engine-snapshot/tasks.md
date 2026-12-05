@@ -44,9 +44,9 @@
   - [x] 全市场：`--workers 4 --snapshots` 完成 run `o7_v13_e1_20261205`（36,743,068 条 / 5,913 只 / 5,913 份快照 / 26MB；与基线 30/30 段 SHA256 全等）
   - [x] 全市场增量计时：引擎段 225.509s（3.76 分钟）≤15 分钟；对 4 worker 基线 pass2 3,225s = 14.3x ≥10x；verify_incr 11 项全 PASS
 
-- [ ] Task 9: 落账与收尾
-  - [x] TASK-LOG 登记（T-96/T-97/T-98）；`docs/04-设计/15-...` §八 施工修订；TODO 批次二 E-1 打勾
-  - [ ] 提交推送 origin/main；交接文件更新
+- [x] Task 9: 落账与收尾
+  - [x] TASK-LOG 登记（T-96/T-97/T-98/T-99）；`docs/04-设计/15-...` §八 施工修订；TODO 批次二 E-1 打勾
+  - [x] 提交推送 origin/main（`7f323da` 交接文件改名 + `63bcd3d` E-1 实现与账目）；交接文件 `docs/07-证据/23-2026-12-05交接-E1落地完成.md`
 
 # Task Dependencies
 
