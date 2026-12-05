@@ -42,7 +42,56 @@ from malf import snapshot as snapshot_mod
 
 
 def group_spans(path):
-    """One (symbol, byte_start, byte_end) span per contiguous symbol block."""
+    """One (symbol, byte_start, byte_end) span per contiguous symbol block.
+
+    整块读取（2026-12-05，T-102）：结果与逐行 readline 版逐字节相同
+    （对照实现 _group_spans_lines；tests/test_scan_fast.py 覆盖 LF / CRLF / 空行 /
+    末行无换行 / 跨块边界，并对全历史 CSV 实跑对照）。"""
+    spans = []
+    state = [None, None]     # prev(bytes), start
+
+    def feed(lines, pos):
+        """lines[0] 的起始偏移为 pos；每行后跟一个 \\n。返回其后一行的起始偏移。"""
+        prev, start = state
+        off = pos
+        for line in lines:
+            cut = line.find(b",")
+            symbol = line[:cut] if cut >= 0 else line
+            if symbol != prev:
+                if prev is not None:
+                    spans.append((prev.decode("utf-8"), start, off))
+                start = off
+                prev = symbol
+            off += len(line) + 1
+        state[0], state[1] = prev, start
+        return off
+
+    with open(path, "rb") as stream:
+        stream.readline()
+        pos = stream.tell()
+        carry = b""
+        while True:
+            chunk = stream.read(1 << 24)
+            if not chunk:
+                break
+            data = carry + chunk
+            cut = data.rfind(b"\n")
+            if cut < 0:
+                carry = data
+                continue
+            carry = data[cut + 1:]
+            pos = feed(data[:cut].split(b"\n"), pos)
+        end = pos
+        if carry:                       # 末行没有换行符
+            end = pos + len(carry)
+            feed([carry], pos)
+    if state[0] is not None:
+        spans.append((state[0].decode("utf-8"), state[1], end))
+    return spans
+
+
+def _group_spans_lines(path):
+    """逐行 readline 版（group_spans 的对照实现，只供测试）。"""
     spans = []
     prev = None
     start = None

@@ -11,6 +11,18 @@
 闸二 **数据倒退**：本轮该 symbol 末根早于上轮末根（数据源回滚 / 用了旧快照）。
 闸三 **未来日期**：本轮出现晚于今天（或晚于给定上限）的根。
 
+每只存两把哈希（2026-12-05 修订，T-102）
+------------------------------------------
+- hist_sha256：date <= 本次运行的上轮末根（闸一直接比的那一段）；
+- full_sha256：该 symbol 本轮输入的全部行 = 引擎这次处理到的位置。
+增量成功后引擎已处理到本轮末根，但只存 hist 的话，下一天的上轮末根前移一根，
+hist 必然不同 → 会把"纯追加"误判成"历史段被改"（T-101 只测了单轮，未暴露；E-5 的
+两轮端到端测试撞出）。故下次比对时，当前 hist 等于上轮的 hist（同一上轮重跑）
+或等于上轮的 full（接着上轮往后）都算未变；两者都不等才是被改。
+指纹只在增量成功后推进；失败 / 被拦 / --manifest-only 不推进（--manifest-only 原样落 hist）。
+已知限制：重发"更早一轮"的增量（上轮末根早于指纹记录的两个位置）会被拦，
+属罕见运维场景，用 --rebuild-fingerprint 重置或 --no-boundary 跳过。
+
 为什么不能只比末根（2026-12-05 实测）
 ------------------------------------
 后复权锚在上市首根，末根被累积因子放大：600519.SH 首根 2001-08-27 C=35.55 →
@@ -60,14 +72,22 @@ def load(path):
     return data
 
 
-def save(path, fingerprint, run_id=None):
-    """原子写。目录不存在就建。"""
+def save(path, fingerprint, run_id=None, processed=True):
+    """原子写。目录不存在就建。
+
+    processed：本次运行引擎是否处理到了本轮末根。True 存 full（增量成功后的正常情形）；
+    False（--manifest-only，没跑引擎）把 full 压成 hist——引擎没处理过的新根不算"已处理"。
+    """
+    symbols = fingerprint["symbols"] if processed else {
+        symbol: dict(entry, full_sha256=entry.get("hist_sha256"),
+                     full_rows=entry.get("hist_rows"),
+                     full_last_bar_dt=entry.get("prev_last_bar_dt"))
+        for symbol, entry in fingerprint["symbols"].items()}
+    payload = dict(format=FINGERPRINT_VERSION, run_id=run_id,
+                   symbol_count=len(symbols), symbols=symbols)
     directory = os.path.dirname(path)
     if directory:
         os.makedirs(directory, exist_ok=True)
-    payload = dict(format=FINGERPRINT_VERSION, run_id=run_id,
-                   symbol_count=len(fingerprint["symbols"]),
-                   symbols=fingerprint["symbols"])
     temp = path + ".tmp"
     with open(temp, "w", encoding="utf-8", newline="\n") as stream:
         json.dump(payload, stream, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
@@ -94,8 +114,13 @@ def compare(old, new, prev_index):
         if current is None:
             vanished.append(symbol)
             continue
-        if current.get("hist_sha256") != entry.get("hist_sha256"):
-            changed.append(symbol)
+        now = current.get("hist_sha256")
+        # 同一上轮重跑（== 上轮 hist）或接着上轮往后（== 上轮 full）都算历史段未变
+        if now == entry.get("hist_sha256"):
+            continue
+        if entry.get("full_sha256") and now == entry.get("full_sha256"):
+            continue
+        changed.append(symbol)
     for symbol in symbols_new:
         if symbol not in symbols_old and symbol not in prev_index:
             appeared.append(symbol)

@@ -215,5 +215,79 @@ class TestFingerprint(unittest.TestCase):
             scan(self.path, prev_index_all())
 
 
+class TestFingerprintTwoHash(unittest.TestCase):
+    """两把哈希（T-102 修订）：连续第二天不能把"纯追加"误判成"历史段被改"。
+
+    T-101 只存 hist（<= 上轮末根）。增量成功后引擎已处理到本轮末根，下一天上轮末根前移，
+    hist 必然不同 → 全部标的被拦。E-5 的两轮端到端测试撞出，故每只加存 full（本轮全部行）。
+    """
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.path = os.path.join(self.tmp.name, "bars.csv")
+
+    def test_next_day_matches_previous_full(self):
+        """第一天存 full；第二天 hist 覆盖到第一天末根，应等于第一天的 full。"""
+        write_csv(self.path, base_rows(extra_dates=("2026-01-08",)))
+        day1 = scan(self.path, prev_index_all())            # 上轮末根 01-07，新增 01-08
+        self.assertEqual(day1["fingerprint"]["symbols"]["AAA"]["hist_rows"], 3)
+        self.assertEqual(day1["fingerprint"]["symbols"]["AAA"]["full_rows"], 4)
+        next_index = prev_index_all("2026-01-08")           # 第二天：上轮末根前移到 01-08
+        write_csv(self.path, base_rows(extra_dates=("2026-01-08", "2026-01-09")))
+        day2 = scan(self.path, next_index)
+        report = input_fingerprint.guard(day1["fingerprint"], day2["fingerprint"], next_index)
+        self.assertTrue(report["ok"], report["message"])
+        self.assertEqual(report["changed"], [])
+
+    def test_same_prev_rerun_matches_previous_hist(self):
+        """同一上轮重跑（幂等重发）：当前 hist 等于上轮 hist，不得被拦。"""
+        write_csv(self.path, base_rows(extra_dates=("2026-01-08",)))
+        first = scan(self.path, prev_index_all())
+        second = scan(self.path, prev_index_all())
+        report = input_fingerprint.guard(first["fingerprint"], second["fingerprint"],
+                                         prev_index_all())
+        self.assertTrue(report["ok"], report["message"])
+
+    def test_rewrite_still_blocks_on_next_day(self):
+        """加了 full 之后，闸一仍要拦真改写：第二天历史段里改掉一根。"""
+        write_csv(self.path, base_rows(extra_dates=("2026-01-08",)))
+        day1 = scan(self.path, prev_index_all())
+        next_index = prev_index_all("2026-01-08")
+
+        def rewrite(row):
+            if row[0] == "BBB" and row[1] == "2026-01-06":
+                return ("BBB", "2026-01-06", "10.00", "10.50", "9.50", "10.20")
+            return row
+
+        write_csv(self.path, base_rows(extra_dates=("2026-01-08", "2026-01-09"),
+                                       price_override=rewrite))
+        day2 = scan(self.path, next_index)
+        report = input_fingerprint.guard(day1["fingerprint"], day2["fingerprint"], next_index)
+        self.assertFalse(report["ok"])
+        self.assertEqual(report["changed"], ["BBB"])
+
+    def test_manifest_only_does_not_advance_full(self):
+        """--manifest-only 没跑引擎：存盘时 full 压成 hist，不把没处理过的新根算成已处理。"""
+        write_csv(self.path, base_rows(extra_dates=("2026-01-08",)))
+        result = scan(self.path, prev_index_all())
+        path = os.path.join(self.tmp.name, "fp.json")
+        input_fingerprint.save(path, result["fingerprint"], run_id="m", processed=False)
+        entry = input_fingerprint.load(path)["symbols"]["AAA"]
+        self.assertEqual(entry["full_sha256"], entry["hist_sha256"])
+        self.assertEqual(entry["full_rows"], 3)
+
+    def test_old_single_hash_fingerprint_still_readable(self):
+        """T-101 生产的旧指纹（只有 hist）仍可比对，不因缺 full 而报错或误拦。"""
+        write_csv(self.path, base_rows())
+        current = scan(self.path, prev_index_all())
+        old = dict(format="input-fp-v1", symbols={
+            s: dict(hist_sha256=e["hist_sha256"], hist_rows=e["hist_rows"],
+                    prev_last_bar_dt=e["prev_last_bar_dt"])
+            for s, e in current["fingerprint"]["symbols"].items()})
+        report = input_fingerprint.guard(old, current["fingerprint"], prev_index_all())
+        self.assertTrue(report["ok"], report["message"])
+
+
 if __name__ == "__main__":
     unittest.main()

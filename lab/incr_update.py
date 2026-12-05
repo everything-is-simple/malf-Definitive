@@ -20,6 +20,8 @@
     python lab/incr_update.py ... --no-rank           # 跳过分位池（smoke 用）
     python lab/incr_update.py ... --snapshots data/state/snapshots
                                                       # E-1 续算（缺快照/边界/版本不符自动回退）
+    python lab/dead_pool.py data/raw/history/bars_all_history.csv --snapshots data/state/snapshots
+                                                      # E-5 一次性建池（约 8 分钟；之后每日增量建池）
 
 依赖：Python 3.13 标准库，无第三方；引擎调用 malf/service.py（v1.3）。
 
@@ -32,11 +34,17 @@
   未来日期。任一触发即 SystemExit(2)，**不写任何产物**，stderr 给出全量命令。
   指纹默认 `data/state/input_fingerprint.json`；全量重跑后须 `--rebuild-fingerprint`。
   `--limit` 与 `--manifest-only` 只校验不落指纹（避免用部分标的覆盖全量基线）。
+- E-5（2026-12-05）：`--snapshots` 时分位池写在快照目录 `dead_pools.json`，每日只补本轮新死波段，
+  不再全市场重建。旧池只在 IN-4 闸对着已有指纹校验通过时才读；首次 / 重建指纹 / 跳过闸时全量重建。
+  池条目与该标的快照不一致（新标的、回退标的、续跑时已完成的标的）→ 对该标的整只重算，不猜。
+  `--limit` 只读不写池。
 """
 import argparse
 import hashlib
 import json
+import multiprocessing as mp
 import os
+import re
 import sys
 import time
 
@@ -45,11 +53,13 @@ sys.path.insert(0, ROOT)
 sys.path.insert(0, os.path.join(ROOT, "lab"))
 
 from malf.service import (SERVICE_VERSION, build_rank_pools, build_wave_positions,
-                          build_wave_positions_resume, write_run_metadata)
+                          build_wave_positions_resume, collect_dead_waves,
+                          write_run_metadata)
 from malf import snapshot as snapshot_mod
-from build_service_history import (OrderedJsonlWriter, build_pools, group_spans,
+from build_service_history import (OrderedJsonlWriter, group_spans,
                                    _read_json, _write_json_atomic,
                                    _scan_snapshot_entries)
+import dead_pool
 import input_fingerprint
 
 
@@ -116,6 +126,92 @@ def prev_last_bar(prev_run_dir, cache_path=None):
     return index
 
 
+_DATE_FIELD = re.compile(rb",(\d{4}-\d{2}-\d{2}),")
+
+
+def _scan_span_fast(data, prev_last, today):
+    """整块扫描一个 symbol 段；返回 dict(last, count, first, last_new, future,
+    hist_sha256, hist_rows, full_sha256) 或 None（不满足快路径条件，调用方走逐行）。
+
+    快路径条件：无 \\r、无空行、每行都是 6 字段且日期为 YYYY-MM-DD、新旧根不交错
+    （全部新根构成段尾）。条件不满足就返回 None，由逐行版处理——两版输出逐字段相同
+    （tests/test_scan_fast.py 对照；全历史 CSV 上 5,913 只 hist 哈希与 T-101 逐行版全等）。
+    """
+    if not data or b"\r" in data or b"\n\n" in data or data[:1] == b"\n":
+        return None
+    if not data.endswith(b"\n"):
+        data = data + b"\n"          # 逐行版对每行都补一个 \\n 再哈希
+    dates = _DATE_FIELD.findall(data)
+    n = len(dates)
+    if n == 0 or n != data.count(b"\n"):
+        return None
+    newest = max(dates)
+    if prev_last is None:
+        tail = total = n
+    else:
+        limit = prev_last.encode("utf-8")
+        if newest <= limit:
+            tail = total = 0
+        else:
+            tail = 0
+            while tail < n and dates[n - 1 - tail] > limit:
+                tail += 1
+            total = sum(1 for d in dates if d > limit)
+    if tail != total:
+        return None                  # 日期乱序、新旧根交错 → 逐行
+    offset = len(data)
+    end = len(data)
+    for _ in range(tail):            # 段尾新根很少，逐根回退找第一根新根的字节偏移
+        offset = data.rfind(b"\n", 0, end - 1) + 1
+        end = offset
+    new_dates = dates[n - tail:]
+    return dict(last=newest.decode("utf-8"), count=tail,
+                first=(min(new_dates).decode("utf-8") if tail else None),
+                last_new=(max(new_dates).decode("utf-8") if tail else None),
+                future=(today is not None and newest > today.encode("utf-8")),
+                hist_sha256=hashlib.sha256(data[:offset]).hexdigest(),
+                hist_rows=n - tail,
+                full_sha256=hashlib.sha256(data).hexdigest(),
+                full_rows=n)
+
+
+def _scan_span_lines(stream, start, end, prev_last, today):
+    """逐行版（对照实现兼回退）。"""
+    count = 0
+    last = None
+    first = last_new = None
+    future = False
+    hasher = hashlib.sha256()
+    hasher_full = hashlib.sha256()
+    hist_rows = full_rows = 0
+    stream.seek(start)
+    while stream.tell() < end:
+        line = stream.readline()
+        if not line:
+            break
+        raw = line.rstrip(b"\r\n")
+        if not raw:
+            continue
+        date = raw.split(b",")[1].decode("utf-8")
+        last = date if last is None else (date if date > last else last)
+        if today is not None and date > today:
+            future = True
+        if prev_last is None or date > prev_last:
+            count += 1
+            first = date if first is None else min(first, date)
+            last_new = date if last_new is None else max(last_new, date)
+        else:
+            hasher.update(raw)
+            hasher.update(b"\n")
+            hist_rows += 1
+        hasher_full.update(raw)
+        hasher_full.update(b"\n")
+        full_rows += 1
+    return dict(last=last, count=count, first=first, last_new=last_new, future=future,
+                hist_sha256=hasher.hexdigest(), hist_rows=hist_rows,
+                full_sha256=hasher_full.hexdigest(), full_rows=full_rows)
+
+
 def scan_input(input_path, spans, prev_index, complete_universe=True, today=None,
                want_fingerprint=False):
     """按标的比对：新增根数、首末日期；分出新股 / 有新增 / 无新增。
@@ -124,6 +220,9 @@ def scan_input(input_path, spans, prev_index, complete_universe=True, today=None
     - fingerprint：该标的历史段（date <= 上轮末根）的 SHA256（见 lab/input_fingerprint.py）；
     - regressed：本轮末根早于上轮末根（数据倒退）；
     - future：出现晚于 today 的根（today 为 None 时不查）。
+
+    T-102：每段整块读入走 _scan_span_fast（哈希与逐行版逐字节相同）；不满足快路径条件
+    （CRLF / 空行 / 日期乱序）的段自动回退 _scan_span_lines。
     """
     extended, fresh, stale = [], [], []
     new_rows = 0
@@ -138,36 +237,24 @@ def scan_input(input_path, spans, prev_index, complete_universe=True, today=None
                     "输入 CSV 不满足『按 symbol 连续』约定：%s 出现多个段；"
                     "指纹会被后段覆盖，请先归并输入" % symbol)
             prev_last = prev_index.get(symbol)
-            count = 0
-            last = None
-            hasher = hashlib.sha256()
-            hist_rows = 0
             stream.seek(start)
-            while stream.tell() < end:
-                line = stream.readline()
-                if not line:
-                    break
-                raw = line.rstrip(b"\r\n")
-                if not raw:
-                    continue
-                fields = raw.split(b",")
-                date = fields[1].decode("utf-8")
-                last = date if last is None else (date if date > last else last)
-                if today is not None and date > today:
-                    if symbol not in future:
-                        future.append(symbol)
-                if prev_last is None or date > prev_last:
-                    count += 1
-                    delta_first = date if delta_first is None else min(delta_first, date)
-                    delta_last = date if delta_last is None else max(delta_last, date)
-                else:
-                    hasher.update(raw)
-                    hasher.update(b"\n")
-                    hist_rows += 1
+            row = _scan_span_fast(stream.read(end - start), prev_last, today)
+            if row is None:
+                row = _scan_span_lines(stream, start, end, prev_last, today)
             if want_fingerprint:
-                fingerprints[symbol] = dict(hist_sha256=hasher.hexdigest(),
-                                            hist_rows=hist_rows,
-                                            prev_last_bar_dt=prev_last)
+                # hist：闸一直接比的段（<= 上轮末根）；full：本轮全部行 = 引擎处理到的位置
+                fingerprints[symbol] = dict(
+                    hist_sha256=row["hist_sha256"], hist_rows=row["hist_rows"],
+                    prev_last_bar_dt=prev_last, full_sha256=row["full_sha256"],
+                    full_rows=row["full_rows"], full_last_bar_dt=row["last"])
+            count, last = row["count"], row["last"]
+            if row["future"]:
+                future.append(symbol)
+            if count:
+                delta_first = (row["first"] if delta_first is None
+                               else min(delta_first, row["first"]))
+                delta_last = (row["last_new"] if delta_last is None
+                              else max(delta_last, row["last_new"]))
             if prev_last is not None and last is not None and last < prev_last:
                 regressed.append(symbol)
             if prev_last is None:
@@ -240,6 +327,148 @@ def _write_manifest(out_dir, manifest):
     os.replace(temp, os.path.join(out_dir, "incr_manifest.md"))
 
 
+def _read_bars(path, span):
+    """读一个 symbol 段的全部 K 线 (date, open, high, low, close)。"""
+    bars = []
+    _, start, end = span
+    with open(path, "rb") as stream:
+        stream.seek(start)
+        while stream.tell() < end:
+            line = stream.readline()
+            if not line:
+                break
+            f = line.decode("utf-8").rstrip("\r\n").split(",")
+            bars.append((f[1], float(f[2]), float(f[3]), float(f[4]), float(f[5])))
+    return bars
+
+
+def _snapshot_reason(snapshot, symbol, prev_last, bars):
+    """快照能否用于续算；None = 可用，否则给出回退原因（no_snapshot / boundary / version / error）。"""
+    if snapshot is None:
+        return "no_snapshot"
+    if snapshot.get("symbol") != symbol:
+        return "boundary"
+    if snapshot_mod.version_mismatches(snapshot):
+        return "version"
+    if (snapshot["last_bar_dt"] != prev_last
+            or snapshot["bar_count"] > len(bars)
+            or bars[snapshot["bar_count"] - 1][0] != snapshot["last_bar_dt"]):
+        return "boundary"
+    return None
+
+
+_POOL_WORKERS = 4          # E-5 第一遍的子进程数上限（E-3 实测 4 worker 最优，T-94）
+_POOL_MIN_TARGETS = 200    # 目标少于这个数时起进程的开销不划算，直接顺序跑
+
+
+def _pool_task(task):
+    """E-5 第一遍的计算单元：对一个标的给出"截至当前 K 线已死的全部波段"。
+
+    返回 dict(dead, resumed, new, bar_count, last_bar_dt)。
+    - 快照可用且池里旧条目与快照同状态 → 续算导出本段新死，dead = 旧条目 + 新死；
+    - 否则（新标的 / 回退 / 续跑时已完成的标的 / 条目与快照不一致）→ 整只重算。
+    纯计算、无共享状态，可顺序调用也可交给 multiprocessing。
+    """
+    bars_path, span, snapshots_dir, prev_last, source_run_id, run_id, old = task
+    symbol = span[0]
+    bars = _read_bars(bars_path, span)
+    result = dict(dead=None, resumed=False, new=dict(small=0, big=0),
+                  bar_count=len(bars), last_bar_dt=bars[-1][0] if bars else None)
+    if old is not None and bars:
+        snapshot = snapshot_mod.load_snapshot(snapshots_dir, symbol)
+        if (snapshot is not None
+                and _snapshot_reason(snapshot, symbol, prev_last, bars) is None
+                and (old["bar_count"], old["last_bar_dt"]) == (snapshot["bar_count"],
+                                                               snapshot["last_bar_dt"])):
+            try:
+                _, _, fresh = build_wave_positions_resume(
+                    symbol, bars, snapshot, source_run_id=source_run_id, run_id=run_id,
+                    collect_dead=True, emit_records=False)
+            except ValueError:
+                fresh = None
+            if fresh is not None:
+                # 新条目 = 旧条目（截至快照末根已死的）+ 本段新死；顺序与全量重建一致。
+                prior = dead_pool.unpack(old)
+                result.update(
+                    dead={layer: prior[layer] + fresh[layer] for layer in dead_pool.LAYERS},
+                    resumed=True,
+                    new=dict(small=len(fresh["small"]), big=len(fresh["big"])))
+                return symbol, result
+    result["dead"] = collect_dead_waves(symbol, bars) if bars else dict(small=[], big=[])
+    return symbol, result
+
+
+def _rank_pools_for_delta(args, spans, targets, prev_index, start_index, trusted):
+    """建分位池，返回 (rank_pools, pool_state, info)。
+
+    pool_state：dict(store, replace)，供全部标的成功后落池；None = 不落盘（无 --snapshots
+    或 --limit）。info：池来源与耗时，写进 delta_metadata，不进 incr_manifest。
+
+    E-5（2026-12-05）：--snapshots 且 IN-4 闸「对着已有指纹校验通过」时读旧池，只对
+    本轮有新增根的标的续算出"新死波段"，旧池 + 新死 == 全市场重建；其余情形全量重建
+    （口径同 build_service_history.build_pools：每只 collect_dead_waves）。
+    两遍结构：先收新死波段建池（不算记录），再算记录——当日死的波段当日就要进分位
+    （4.3.3 含当日跨股），所以池必须先于任何一条带分位的记录定下来。
+    """
+    t0 = time.time()
+    store = dead_pool.load(args.snapshots) if (args.snapshots and trusted) else None
+    if store is not None:
+        # 池里缺的标的必须都是本轮目标（新股 / 回退标的会在下面逐只补条目）；
+        # 否则说明池本身残缺（例如是 --limit 写的）→ 不猜，全量重建。
+        target_set = {span[0] for span in targets}
+        if any(span[0] not in store["symbols"] and span[0] not in target_set
+               for span in spans):
+            store = None
+    if store is None:
+        fresh = dead_pool.rebuild(args.bars, spans, progress=False)
+        dead = dead_pool.flatten(fresh, {})
+        info = dict(source="rebuild", symbols=len(fresh["symbols"]),
+                    seconds=round(time.time() - t0, 3), pool_counts=dead_pool.counts(dead))
+        print("rank pool: full rebuild symbols=%d seconds=%.1f" % (
+            info["symbols"], info["seconds"]), flush=True)
+        state = dict(store=fresh, replace={}) if (args.snapshots and args.limit is None) else None
+        return build_rank_pools(dead), state, info
+
+    replace = {}
+    info = dict(source="incremental", symbols=len(store["symbols"]),
+                resume=0, recomputed=0, new_dead=dict(small=0, big=0))
+
+    def _absorb(symbol, result):
+        if result["resumed"]:
+            info["resume"] += 1
+            info["new_dead"]["small"] += result["new"]["small"]
+            info["new_dead"]["big"] += result["new"]["big"]
+        else:
+            info["recomputed"] += 1
+        replace[symbol] = dead_pool.make_entry(result["dead"], result["bar_count"],
+                                               result["last_bar_dt"])
+    # 每个标的一个任务，交给 _pool_task；标的数够多时用多进程（与 E-3 同一做法）。
+    # 续跑（--resume）时已完成的标的（index < start_index）快照已前移、池条目没跟上，
+    # 不给旧条目，任务里对其整只重算。
+    tasks = [(args.bars, span, args.snapshots, prev_index.get(span[0]),
+              args.source_run_id, args.run_id,
+              store["symbols"].get(span[0]) if index >= start_index else None)
+             for index, span in enumerate(targets)]
+    workers = min(_POOL_WORKERS, os.cpu_count() or 1)
+    if len(tasks) >= _POOL_MIN_TARGETS and workers > 1:
+        context = mp.get_context("spawn")
+        with context.Pool(workers) as pool:
+            results = pool.imap(_pool_task, tasks, chunksize=16)
+            for symbol, result in results:
+                _absorb(symbol, result)
+    else:
+        for task in tasks:
+            symbol, result = _pool_task(task)
+            _absorb(symbol, result)
+    merged = dead_pool.flatten(store, replace)
+    info["seconds"] = round(time.time() - t0, 3)
+    info["pool_counts"] = dead_pool.counts(merged)
+    print("rank pool: incremental resume=%d recomputed=%d new_dead=%s seconds=%.1f" % (
+        info["resume"], info["recomputed"], info["new_dead"], info["seconds"]), flush=True)
+    state = dict(store=store, replace=replace) if args.limit is None else None
+    return build_rank_pools(merged), state, info
+
+
 def emit_delta(args, spans, prev_index, delta, out_dir):
     """对"有新增根"的标的算增量：只写末根之后的记录。
 
@@ -256,22 +485,6 @@ def emit_delta(args, spans, prev_index, delta, out_dir):
 
     stats = dict(record_count=0, symbol_count=0, first_bar_dt=None, last_bar_dt=None,
                  rank_pool=None, engine_seconds=0.0, snapshots_written=0)
-    rank_pools = None
-    if not args.no_rank:
-        pool_stats = dict(rank_pool=None)
-        rank_pools = build_pools(args.bars, pool_stats, spans)
-        stats["rank_pool"] = pool_stats["rank_pool"]
-
-    entries = {}
-    if args.snapshots:
-        os.makedirs(args.snapshots, exist_ok=True)
-        if args.resume and os.path.exists(os.path.join(out_dir, "incr_checkpoint.json")):
-            entries = _scan_snapshot_entries(args.snapshots)
-        else:
-            existing = snapshot_mod.read_manifest(args.snapshots)
-            if existing is not None and not snapshot_mod.version_mismatches(existing):
-                entries = dict(existing.get("symbols") or {})
-    fallbacks = dict(no_snapshot=0, boundary=0, version=0, error=0)
 
     resume = bool(args.resume and os.path.exists(checkpoint_path)
                   and os.path.exists(temp_jsonl))
@@ -297,6 +510,25 @@ def emit_delta(args, spans, prev_index, delta, out_dir):
         start_index = 0
         writer = OrderedJsonlWriter(temp_jsonl, resume=False)
 
+    rank_pools = None
+    pool_state = None
+    if not args.no_rank:
+        rank_pools, pool_state, pool_info = _rank_pools_for_delta(
+            args, spans, targets, prev_index, start_index, args.pool_trusted)
+        stats["rank_pool"] = pool_info.pop("pool_counts")   # 与 run_metadata 的 rank_pool 同形
+        stats["rank_pool_source"] = pool_info
+
+    entries = {}
+    if args.snapshots:
+        os.makedirs(args.snapshots, exist_ok=True)
+        if args.resume and os.path.exists(os.path.join(out_dir, "incr_checkpoint.json")):
+            entries = _scan_snapshot_entries(args.snapshots)
+        else:
+            existing = snapshot_mod.read_manifest(args.snapshots)
+            if existing is not None and not snapshot_mod.version_mismatches(existing):
+                entries = dict(existing.get("symbols") or {})
+    fallbacks = dict(no_snapshot=0, boundary=0, version=0, error=0)
+
     extra = dict(rank_injected=rank_pools is not None, rank_pool=stats["rank_pool"],
                  resumed=resume, mode="delta", prev_run=args.prev_run)
     if args.snapshots:
@@ -305,30 +537,11 @@ def emit_delta(args, spans, prev_index, delta, out_dir):
         for index in range(start_index, len(targets)):
             symbol = targets[index][0]
             prev_last = prev_index.get(symbol)
-            bars = []
-            _, start, end = targets[index]
-            with open(args.bars, "rb") as stream:
-                stream.seek(start)
-                while stream.tell() < end:
-                    line = stream.readline()
-                    if not line:
-                        break
-                    f = line.decode("utf-8").rstrip("\r\n").split(",")
-                    bars.append((f[1], float(f[2]), float(f[3]), float(f[4]), float(f[5])))
+            bars = _read_bars(args.bars, targets[index])
             started = time.time()
             if args.snapshots:
                 snapshot = snapshot_mod.load_snapshot(args.snapshots, symbol)
-                reason = None
-                if snapshot is None:
-                    reason = "no_snapshot"
-                elif snapshot.get("symbol") != symbol:
-                    reason = "boundary"
-                elif snapshot_mod.version_mismatches(snapshot):
-                    reason = "version"
-                elif (snapshot["last_bar_dt"] != prev_last
-                      or snapshot["bar_count"] > len(bars)
-                      or bars[snapshot["bar_count"] - 1][0] != snapshot["last_bar_dt"]):
-                    reason = "boundary"
+                reason = _snapshot_reason(snapshot, symbol, prev_last, bars)
                 records = None
                 if reason is None:
                     try:
@@ -380,7 +593,15 @@ def emit_delta(args, spans, prev_index, delta, out_dir):
             extra["snapshot_count"] = len(entries)
             extra["snapshot_fallback"] = dict(fallbacks)
             stats["fallback"] = dict(fallbacks)
+        if pool_state is not None:
+            # E-5：全部标的成功后才落池（原子写）；中途失败则旧池原样保留，
+            # 下次按「条目与快照不一致 → 该标的整只重算」自愈。
+            store = pool_state["store"]
+            store["symbols"].update(pool_state["replace"])
+            dead_pool.save(args.snapshots, store, args.run_id, args.source_run_id)
         extra["engine_seconds"] = round(stats["engine_seconds"], 3)
+        if not args.no_rank:
+            extra["rank_pool_source"] = stats["rank_pool_source"]
         temp_metadata = metadata_path + ".tmp"
         write_run_metadata(
             temp_metadata, source_run_id=args.source_run_id, run_id=args.run_id,
@@ -441,6 +662,7 @@ def main():
     fingerprint_path = args.fingerprint or input_fingerprint.default_path(ROOT)
     today = args.today or time.strftime("%Y-%m-%d")
     want_fp = not args.no_boundary
+    pool_trusted = False
     delta = scan_input(args.bars, spans, prev_index,
                        complete_universe=args.limit is None,
                        today=today if want_fp else None,
@@ -462,6 +684,10 @@ def main():
             # 不写 manifest（避免被当成"已出产物"），但留一份可机读的阻断记录
             _write_json_atomic(os.path.join(args.out, "boundary_blocked.json"), report)
             raise SystemExit(2)
+        # E-5：只有"对着已有指纹校验通过"才证明历史段自上次以来逐字节未变，
+        # 盘上的旧池才可信。首次运行 / --rebuild-fingerprint / --no-boundary 一律重建。
+        pool_trusted = not report["first_run"]
+    args.pool_trusted = pool_trusted
 
     manifest = dict(
         run_id=args.run_id,
@@ -482,20 +708,28 @@ def main():
     print("manifest: new_rows=%d extended=%d new_symbols=%d no_new=%d" % (
         delta["new_rows"], len(delta["extended"]), len(delta["new_symbols"]),
         len(delta["no_new_bars"])))
-    # 指纹描述的是"输入 CSV 的历史段"，与是否跑引擎无关，故 --manifest-only 也落盘；
+    # 指纹描述的是"引擎已处理到的输入"。--manifest-only 没跑引擎，原样落 hist（不推进）；
+    # 正常增量在成功之后才落 full（见下），失败 / 被拦都不推进。
     # --limit 只覆盖部分标的，绝不落盘（否则会用局部覆盖全量基线）。
+    if args.manifest_only:
+        if want_fp and args.limit is None:
+            payload = input_fingerprint.save(fingerprint_path, delta["fingerprint"],
+                                             run_id=args.run_id, processed=False)
+            print("fingerprint: %s (%d symbols, manifest-only)" % (
+                fingerprint_path, payload["symbol_count"]))
+        return
+    stats = emit_delta(args, spans, prev_index, delta, args.out)
     if want_fp and args.limit is None:
         payload = input_fingerprint.save(fingerprint_path, delta["fingerprint"],
                                          run_id=args.run_id)
         print("fingerprint: %s (%d symbols)" % (fingerprint_path, payload["symbol_count"]))
-    if args.manifest_only:
-        return
-    stats = emit_delta(args, spans, prev_index, delta, args.out)
     print("delta records=%d symbols=%d dates=%s..%s engine_seconds=%.2f" % (
         stats["record_count"], stats["symbol_count"],
         stats["first_bar_dt"], stats["last_bar_dt"], stats["engine_seconds"]))
     if stats.get("fallback"):
         print("snapshot fallback=%s" % (stats["fallback"],))
+    if stats.get("rank_pool_source"):
+        print("rank pool source=%s" % (stats["rank_pool_source"],))
 
 
 if __name__ == "__main__":

@@ -750,11 +750,19 @@ def _assemble_snapshot(symbol, timeframe, n, dates, events, small_state,
 
 def build_wave_positions_resume(symbol, bars, snapshot, *, source_run_id, run_id,
                                 timeframe="D1", sample_version=DEFAULT_SAMPLE_VERSION,
-                                calendar=None, rank_pools=None):
+                                calendar=None, rank_pools=None,
+                                collect_dead=False, emit_records=True):
     """E-1：从快照续算新根，只产出 bars[B:] 的记录，并返回推进后的新快照。
 
     函数本身只负责"快照可用"的情形；symbol/版本/边界任一不符即抛 ValueError，
     由调用方回退整只回放（快照只影响速度，永不影响读数）。
+
+    collect_dead（E-5，2026-12-05）：True 时多返回一项 dead = dict(small=[...], big=[...])，
+    即**本段新死**的波段，条目格式与 collect_dead_waves 逐字段同口径
+    （小层 dir/dd/final_span/n，大层 dir/dd/final_span/cnt，dd 为死亡日）。
+    旧死波段 + dead == 对完整 bars 跑 collect_dead_waves 的结果（tests/test_dead_pool_equiv.py）。
+    emit_records=False 时不算记录（只走 Core 与折叠，供"先收新死波段、后建池"的第一遍用）。
+    两项都只增加返回、不改任何判定，61 键记录不受影响。
     """
     source_run_id = _require_run_id(source_run_id, "source_run_id")
     run_id = _require_run_id(run_id, "run_id")
@@ -826,17 +834,26 @@ def build_wave_positions_resume(symbol, bars, snapshot, *, source_run_id, run_id
     if big_alive is None:
         snaps_fold = series_fold = None
 
-    gap_small, gap_big = _gap_arrays(small_snaps, big_snaps_list, dates, calendar)
-    if rank_pools is not None:
-        for pool in rank_pools.values():
-            pool.seek(dates[boundary - 1])
+    dead = None
+    if collect_dead:
+        # 本段新死：边界小波段若在旧跑里已死，已在旧池，这里按 d >= boundary 排除；
+        # 大层 bigs_new 全部是本段死的（边界活大波段死在本段也在其中）。
+        # big_final_span 读"击穿前一根"的未推进时长；边界活大波段若死在新段第一根，
+        # 那一格在续算里是 None，会错冻成 0。用快照折叠态补这一格——E-1 自校验已保证
+        # 折叠 span == 全量路径边界快照的 no_new_span，故与 collect_dead_waves 同值。
+        snaps_final = big_snaps_list
+        fold = snapshot["bigctx"].get("snaps_fold")
+        if fold is not None and big_snaps_list[boundary - 1] is None:
+            snaps_final = list(big_snaps_list)
+            snaps_final[boundary - 1] = dict(no_new_span=fold["span"])
+        dead = dict(
+            small=[dict(dir=w["dir"], dd=dates[w["d"]], final_span=w["final_span"], n=w["n"])
+                   for w in small_waves_list
+                   if w["d"] is not None and w["d"] >= boundary],
+            big=[dict(dir=w["dir"], dd=dates[w["d"]],
+                      final_span=big_final_span(w, snaps_final), cnt=w["cnt"])
+                 for w in bigs_new])
 
-    records = _emit_records(
-        symbol, timeframe, dates, boundary, len(dates), source_run_id, run_id,
-        sample_version, small_snaps, small_trace, births, deaths, all_big_waves,
-        small_events, big_snaps_list, guard_series, ext_series, born_zone0,
-        gap_small, gap_big, rank_pools, H, L)
-    validate_wave_positions(records)
     carry = dict(
         previous_death=carry_prev,
         current_birth=ctx.get("current_birth"),
@@ -850,7 +867,24 @@ def build_wave_positions_resume(symbol, bars, snapshot, *, source_run_id, run_id
         small_waves_list, dead_tail + bigs_new, big_alive, big_state,
         snaps_fold, series_fold, born_zone0, previous_death=carry_prev,
         current_birth=ctx.get("current_birth"), carry=carry)
-    return records, snapshot_new
+    if not emit_records:
+        return ([], snapshot_new, dead) if collect_dead else ([], snapshot_new)
+
+    gap_small, gap_big = _gap_arrays(small_snaps, big_snaps_list, dates, calendar)
+    if rank_pools is not None:
+        # 定位到第一根新根（而非边界前一根）：首次 before() 之后的前缀完全相同
+        # （都是 dd <= dates[boundary]），但长期停牌后复牌的标的只需前跳一次，
+        # 不必先退回几年前的边界日期再跳回来。
+        for pool in rank_pools.values():
+            pool.seek(dates[boundary])
+
+    records = _emit_records(
+        symbol, timeframe, dates, boundary, len(dates), source_run_id, run_id,
+        sample_version, small_snaps, small_trace, births, deaths, all_big_waves,
+        small_events, big_snaps_list, guard_series, ext_series, born_zone0,
+        gap_small, gap_big, rank_pools, H, L)
+    validate_wave_positions(records)
+    return (records, snapshot_new, dead) if collect_dead else (records, snapshot_new)
 
 
 def validate_wave_position(record):
