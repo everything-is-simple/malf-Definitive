@@ -62,6 +62,17 @@ from build_service_history import (OrderedJsonlWriter, group_spans,
 import dead_pool
 import input_fingerprint
 
+# 分段计时（T-103）：阶段名 → 累计秒数。只写 delta_metadata 的 stage_seconds 与终端，
+# 不进 incr_manifest（清单须同输入逐字节可复现），不影响任何读数。
+STAGES = {}
+
+
+def _stage(name, started):
+    """把 [started, now) 计入阶段 name，返回 now 供下一阶段接着用。"""
+    now = time.time()
+    STAGES[name] = STAGES.get(name, 0.0) + (now - started)
+    return now
+
 
 def _json_string_field(line, key):
     """取一行 JSONL 里某个字符串字段，兼容 `"k":"v"` 与 `"k": "v"` 两种写法。"""
@@ -419,15 +430,20 @@ def _rank_pools_for_delta(args, spans, targets, prev_index, start_index, trusted
         if any(span[0] not in store["symbols"] and span[0] not in target_set
                for span in spans):
             store = None
+    t = _stage("pool_load", t0)
     if store is None:
         fresh = dead_pool.rebuild(args.bars, spans, progress=False)
+        t = _stage("pool_rebuild", t)
         dead = dead_pool.flatten(fresh, {})
         info = dict(source="rebuild", symbols=len(fresh["symbols"]),
                     seconds=round(time.time() - t0, 3), pool_counts=dead_pool.counts(dead))
         print("rank pool: full rebuild symbols=%d seconds=%.1f" % (
             info["symbols"], info["seconds"]), flush=True)
         state = dict(store=fresh, replace={}) if (args.snapshots and args.limit is None) else None
-        return build_rank_pools(dead), state, info
+        t = _stage("pool_flatten", t)
+        pools = build_rank_pools(dead)
+        _stage("pool_build_rank_pools", t)
+        return pools, state, info
 
     replace = {}
     info = dict(source="incremental", symbols=len(store["symbols"]),
@@ -450,6 +466,7 @@ def _rank_pools_for_delta(args, spans, targets, prev_index, start_index, trusted
               store["symbols"].get(span[0]) if index >= start_index else None)
              for index, span in enumerate(targets)]
     workers = min(_POOL_WORKERS, os.cpu_count() or 1)
+    t = time.time()
     if len(tasks) >= _POOL_MIN_TARGETS and workers > 1:
         context = mp.get_context("spawn")
         with context.Pool(workers) as pool:
@@ -460,13 +477,17 @@ def _rank_pools_for_delta(args, spans, targets, prev_index, start_index, trusted
         for task in tasks:
             symbol, result = _pool_task(task)
             _absorb(symbol, result)
+    t = _stage("pool_pass1", t)
     merged = dead_pool.flatten(store, replace)
+    t = _stage("pool_flatten", t)
     info["seconds"] = round(time.time() - t0, 3)
     info["pool_counts"] = dead_pool.counts(merged)
     print("rank pool: incremental resume=%d recomputed=%d new_dead=%s seconds=%.1f" % (
         info["resume"], info["recomputed"], info["new_dead"], info["seconds"]), flush=True)
     state = dict(store=store, replace=replace) if args.limit is None else None
-    return build_rank_pools(merged), state, info
+    pools = build_rank_pools(merged)
+    _stage("pool_build_rank_pools", t)
+    return pools, state, info
 
 
 def emit_delta(args, spans, prev_index, delta, out_dir):
@@ -485,6 +506,7 @@ def emit_delta(args, spans, prev_index, delta, out_dir):
 
     stats = dict(record_count=0, symbol_count=0, first_bar_dt=None, last_bar_dt=None,
                  rank_pool=None, engine_seconds=0.0, snapshots_written=0)
+    t = time.time()
 
     resume = bool(args.resume and os.path.exists(checkpoint_path)
                   and os.path.exists(temp_jsonl))
@@ -519,6 +541,7 @@ def emit_delta(args, spans, prev_index, delta, out_dir):
         stats["rank_pool_source"] = pool_info
 
     entries = {}
+    t = time.time()
     if args.snapshots:
         os.makedirs(args.snapshots, exist_ok=True)
         if args.resume and os.path.exists(os.path.join(out_dir, "incr_checkpoint.json")):
@@ -527,6 +550,7 @@ def emit_delta(args, spans, prev_index, delta, out_dir):
             existing = snapshot_mod.read_manifest(args.snapshots)
             if existing is not None and not snapshot_mod.version_mismatches(existing):
                 entries = dict(existing.get("symbols") or {})
+    _stage("setup", t)
     fallbacks = dict(no_snapshot=0, boundary=0, version=0, error=0)
 
     extra = dict(rank_injected=rank_pools is not None, rank_pool=stats["rank_pool"],
@@ -537,11 +561,13 @@ def emit_delta(args, spans, prev_index, delta, out_dir):
         for index in range(start_index, len(targets)):
             symbol = targets[index][0]
             prev_last = prev_index.get(symbol)
+            t = time.time()
             bars = _read_bars(args.bars, targets[index])
-            started = time.time()
+            t = _stage("read_bars", t)
             if args.snapshots:
                 snapshot = snapshot_mod.load_snapshot(args.snapshots, symbol)
                 reason = _snapshot_reason(snapshot, symbol, prev_last, bars)
+                t = _stage("load_snapshot", t)
                 records = None
                 if reason is None:
                     try:
@@ -550,21 +576,23 @@ def emit_delta(args, spans, prev_index, delta, out_dir):
                             run_id=args.run_id, rank_pools=rank_pools)
                     except ValueError:
                         reason = "error"
+                t = _stage("engine_core", t)
                 if reason is not None:
                     fallbacks[reason] += 1
                     records, snapshot_new = build_wave_positions(
                         symbol, bars, source_run_id=args.source_run_id,
                         run_id=args.run_id, rank_pools=rank_pools, collect_snapshot=True)
-                stats["engine_seconds"] += time.time() - started
+                    t = _stage("engine_fallback", t)
                 snapshot_mod.write_snapshot(args.snapshots, snapshot_new)
                 stats["snapshots_written"] += 1
                 entries[symbol] = dict(bar_count=snapshot_new["bar_count"],
                                        last_bar_dt=snapshot_new["last_bar_dt"])
+                t = _stage("write_snapshot", t)
             else:
                 records = build_wave_positions(
                     symbol, bars, source_run_id=args.source_run_id, run_id=args.run_id,
                     rank_pools=rank_pools)
-                stats["engine_seconds"] += time.time() - started
+                t = _stage("engine_core", t)
             emitted = [r for r in records if prev_last is None or r["bar_dt"] > prev_last]
             for record in emitted:
                 writer.write(record)
@@ -577,6 +605,7 @@ def emit_delta(args, spans, prev_index, delta, out_dir):
                 stats["last_bar_dt"] = (date if stats["last_bar_dt"] is None
                                         else max(stats["last_bar_dt"], date))
             writer.flush()
+            t = _stage("emit_records", t)
             if stats["symbol_count"] % 100 == 0:
                 print("symbols=%d delta_records=%d" %
                       (stats["symbol_count"], stats["record_count"]), flush=True)
@@ -587,19 +616,28 @@ def emit_delta(args, spans, prev_index, delta, out_dir):
                 last_order_key=list(writer.previous) if writer.previous else None,
                 stats={k: stats[k] for k in
                        ("record_count", "symbol_count", "first_bar_dt", "last_bar_dt")}))
+            t = _stage("checkpoint", t)
+        # engine_seconds 口径不变（E-1 起 = 读快照 + 续算 / 回放），改由分段累计得到
+        stats["engine_seconds"] += (STAGES.get("load_snapshot", 0.0)
+                                    + STAGES.get("engine_core", 0.0)
+                                    + STAGES.get("engine_fallback", 0.0))
+        t = time.time()
         writer.close()
         if args.snapshots:
             snapshot_mod.write_manifest(args.snapshots, entries, run_id=args.run_id)
             extra["snapshot_count"] = len(entries)
             extra["snapshot_fallback"] = dict(fallbacks)
             stats["fallback"] = dict(fallbacks)
+        t = _stage("write_snapshot_manifest", t)
         if pool_state is not None:
             # E-5：全部标的成功后才落池（原子写）；中途失败则旧池原样保留，
             # 下次按「条目与快照不一致 → 该标的整只重算」自愈。
             store = pool_state["store"]
             store["symbols"].update(pool_state["replace"])
             dead_pool.save(args.snapshots, store, args.run_id, args.source_run_id)
+        t = _stage("pool_save", t)
         extra["engine_seconds"] = round(stats["engine_seconds"], 3)
+        extra["stage_seconds"] = {k: round(v, 3) for k, v in STAGES.items()}
         if not args.no_rank:
             extra["rank_pool_source"] = stats["rank_pool_source"]
         temp_metadata = metadata_path + ".tmp"
@@ -612,6 +650,7 @@ def emit_delta(args, spans, prev_index, delta, out_dir):
         os.replace(temp_metadata, metadata_path)
         if os.path.exists(checkpoint_path):
             os.remove(checkpoint_path)
+        _stage("finalize", t)
     except Exception:
         if os.path.exists(metadata_path + ".tmp"):
             os.remove(metadata_path + ".tmp")
@@ -642,6 +681,8 @@ def main():
                         help="IN-4：跳过边界校验（仅供历史脚本复现，勿用于生产）")
     args = parser.parse_args()
 
+    STAGES.clear()
+    t = time.time()
     os.makedirs(args.out, exist_ok=True)
     prev_meta = _read_json(os.path.join(args.prev_run, "run_metadata.json"))
     if prev_meta.get("service_version") != SERVICE_VERSION:
@@ -649,12 +690,15 @@ def main():
                          % (prev_meta.get("service_version"), SERVICE_VERSION))
 
     # 上轮末根索引缓存放 data/state（不写进产物 run 目录，保持基线只读）
+    t = _stage("startup", t)
     prev_index = prev_last_bar(
         args.prev_run,
         cache_path=os.path.join(ROOT, "data", "state", "prev_index_cache.json"))
+    t = _stage("prev_index", t)
     spans = sorted(group_spans(args.bars))
     if args.limit is not None:
         spans = spans[:args.limit]
+    t = _stage("group_spans", t)
 
     # IN-4 三道闸：历史段被改 / 数据倒退 / 未来日期。不通过就中止，不写任何产物。
     # 注意：manifest 的 boundary 段只放"输入事实"（同一天同输入必须逐字节可复现），
@@ -667,7 +711,7 @@ def main():
                        complete_universe=args.limit is None,
                        today=today if want_fp else None,
                        want_fingerprint=want_fp)
-
+    t = _stage("scan_input", t)
     boundary = dict(skipped=bool(args.no_boundary), fingerprint_path=fingerprint_path,
                     today=today, ok=True, blocked_by=[], changed=[], vanished=[],
                     regressed=[], future=[], appeared=[])
@@ -688,6 +732,7 @@ def main():
         # 盘上的旧池才可信。首次运行 / --rebuild-fingerprint / --no-boundary 一律重建。
         pool_trusted = not report["first_run"]
     args.pool_trusted = pool_trusted
+    t = _stage("boundary", t)
 
     manifest = dict(
         run_id=args.run_id,
@@ -705,6 +750,7 @@ def main():
                        args.prev_run, args.bars, args.out, args.run_id, args.source_run_id)),
     )
     _write_manifest(args.out, manifest)
+    t = _stage("write_manifest", t)
     print("manifest: new_rows=%d extended=%d new_symbols=%d no_new=%d" % (
         delta["new_rows"], len(delta["extended"]), len(delta["new_symbols"]),
         len(delta["no_new_bars"])))
@@ -730,6 +776,8 @@ def main():
         print("snapshot fallback=%s" % (stats["fallback"],))
     if stats.get("rank_pool_source"):
         print("rank pool source=%s" % (stats["rank_pool_source"],))
+    print("stages=%s total=%.1fs" % (
+        " ".join("%s=%.1f" % (k, v) for k, v in STAGES.items()), sum(STAGES.values())))
 
 
 if __name__ == "__main__":
