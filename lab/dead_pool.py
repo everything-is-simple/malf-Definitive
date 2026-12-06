@@ -34,10 +34,10 @@ from malf import snapshot as snapshot_mod
 from build_service_history import group_spans, iter_group_bars, _write_json_atomic
 
 POOL_NAME = "dead_pools.json"
-POOL_FORMAT = "dead-pool-v1"
+POOL_FORMAT = "dead-pool-v2"   # v2: small 加 hl 字段（HL/LH 确认次数，对应 P30 hl_count）
 LAYERS = ("small", "big")
-FIELDS = {"small": ("dir", "dd", "final_span", "n"),
-          "big": ("dir", "dd", "final_span", "cnt")}
+FIELDS = {"small": ("dir", "dd", "final_span", "n", "hl"),
+           "big":  ("dir", "dd", "final_span", "cnt")}
 
 
 def pool_path(snapshots_dir):

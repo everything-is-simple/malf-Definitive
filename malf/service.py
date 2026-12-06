@@ -547,7 +547,8 @@ def collect_dead_waves(symbol, bars, timeframe="D1"):
     sw = small_waves(events)
     bigs, alive = big_run(H, L, sw)
     big_snaps_list = big_snaps(H, L, bigs, alive)
-    small = [dict(dir=w["dir"], dd=rows[w["d"]][0], final_span=w["final_span"], n=w["n"])
+    small = [dict(dir=w["dir"], dd=rows[w["d"]][0], final_span=w["final_span"],
+                  n=w["n"], hl=w.get("hl", 1))
              for w in sw if w["d"] is not None]
     big = [dict(dir=w["dir"], dd=rows[w["d"]][0], final_span=big_final_span(w, big_snaps_list),
                 cnt=w["cnt"]) for w in bigs]
@@ -847,7 +848,8 @@ def build_wave_positions_resume(symbol, bars, snapshot, *, source_run_id, run_id
             snaps_final = list(big_snaps_list)
             snaps_final[boundary - 1] = dict(no_new_span=fold["span"])
         dead = dict(
-            small=[dict(dir=w["dir"], dd=dates[w["d"]], final_span=w["final_span"], n=w["n"])
+            small=[dict(dir=w["dir"], dd=dates[w["d"]], final_span=w["final_span"],
+                        n=w["n"], hl=w.get("hl", 1))
                    for w in small_waves_list
                    if w["d"] is not None and w["d"] >= boundary],
             big=[dict(dir=w["dir"], dd=dates[w["d"]],

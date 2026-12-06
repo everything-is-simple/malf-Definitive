@@ -256,10 +256,35 @@ def bar(done, total, width=28):
 
 
 def main():
-    ap = argparse.ArgumentParser()
-    ap.add_argument('--no-sync', action='store_true')
-    ap.add_argument('--limit', type=int, default=0)
+    ap = argparse.ArgumentParser(
+        description='每日增量同步 + 全市场状态表。不带参数：同步→引擎→出表→日报。'
+    )
+    ap.add_argument('--no-sync', action='store_true', help='跳过同步，直接用现有 bars')
+    ap.add_argument('--limit', type=int, default=0, help='冒烟测试：只跑前 N 只')
+    ap.add_argument('--status', action='store_true',
+                    help='只查数据鲜度，不跑引擎（秒级返回）')
     a = ap.parse_args()
+
+    # ── --status：快速鲜度报告 ──────────────────────────────────
+    if a.status:
+        import glob as _glob
+        state_files = sorted(_glob.glob(os.path.join(OUT, 'state_*.csv')))
+        state_date  = os.path.basename(state_files[-1])[len('state_'):-len('.csv')] if state_files else None
+        tdx_rows    = read_day('sh', '000001') or []
+        tdx_date    = fmt(tdx_rows[-1][0]) if tdx_rows else None
+        print('=== MALF 数据鲜度 ===')
+        print('state 最新日  :', state_date or '（无 state 文件）')
+        print('市场末根（TDX）:', tdx_date  or '（读不到通达信日线）')
+        if state_date and tdx_date:
+            from datetime import date as _dt
+            lag = (_dt.fromisoformat(tdx_date) - _dt.fromisoformat(state_date)).days
+            if lag == 0:
+                print('鲜度           : ✅ 已是最新交易日，可直接看报告')
+            else:
+                print(f'鲜度           : ⚠️  落后 {lag} 个日历日')
+                print('                 运行 python lab/daily_state.py 更新')
+        return
+
     t0 = time.time()
 
     sync_stat = None
@@ -421,6 +446,20 @@ def main():
                  dict(diff_stat['big_dir_turns']) or '—'))
     print('-> %s' % path)
 
+    # ── 自动生成每日结构报告（写入 reports/YYYY/MM/WXX/YYYY-MM-DD/）──────────────
+    try:
+        from malf_report_builder import build_daily, available_state_dates
+        all_dates = available_state_dates()
+        prev_date = None
+        older = [d for d in all_dates if d < last_date]
+        if older:
+            prev_date = older[-1]
+        out_dir = build_daily(last_date, prev_date)
+        print('日报 -> %s' % out_dir)
+    except Exception as e:
+        import traceback
+        print('   日报生成跳过：%s: %s' % (type(e).__name__, e))
+        traceback.print_exc()
 
 if __name__ == '__main__':
     main()
