@@ -303,6 +303,24 @@ def main():
             else:
                 print(f'鲜度           : ⚠️  落后 {lag} 个日历日')
                 print('                 运行 python lab/daily_state.py 更新')
+        # 行业指数层（同花顺 881xxx）末根
+        import csv as _csv
+        _ind = os.path.join(ROOT, 'data', 'processed', 'history', 'industry_index', 'last_state.csv')
+        ind_date = None
+        if os.path.exists(_ind):
+            with open(_ind, encoding='utf-8-sig', newline='') as f:
+                _r = list(_csv.DictReader(f))
+            ind_date = _r[0]['date'] if _r else None
+        print('行业指数末根  :', ind_date or '（无行业指数截面）')
+        if ind_date and tdx_date:
+            from datetime import date as _dt
+            ilag = (_dt.fromisoformat(tdx_date) - _dt.fromisoformat(ind_date)).days
+            if ilag > 0:
+                print('行业指数鲜度  : ⚠️  落后 %d 个日历日' % ilag)
+                print('                 运行 python lab/fetch_industry_index.py --daily --expect-date %s，'
+                      '再运行 python lab/industry_breadth.py' % tdx_date)
+            else:
+                print('行业指数鲜度  : ✅ 已是最新交易日')
         return
 
     t0 = time.time()

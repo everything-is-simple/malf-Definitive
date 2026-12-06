@@ -1,7 +1,8 @@
 # -*- coding: utf-8 -*-
 """行业指数层：90 个同花顺一级行业指数的逐日结构与末根截面。
 
-输入 data/raw/history/industry_index/bars_industry_881.csv
+输入 data/raw/history/industry_index/bars_industry_881_current.csv（滚动文件，由
+     fetch_industry_index.py --daily 维护；首次建库文件 bars_industry_881.csv 止于 2026-11-27，不再更新）
 输出 data/processed/history/industry_index/
   breadth_industry_daily.csv   逐日：n / up / dn / none / up_sh / phase 计数
   last_state.csv              末根：指数、方向、只数、未推进、年龄、分位
@@ -20,9 +21,9 @@ sys.path.insert(0, ROOT)
 from malf.core import small_run, small_waves, big_run, big_snaps, big_final_span, _px, layer_relation
 from malf.percentile import pct
 
-BARS = os.path.join(ROOT, 'data', 'raw', 'history', 'industry_index', 'bars_industry_881.csv')
+BARS = os.path.join(ROOT, 'data', 'raw', 'history', 'industry_index', 'bars_industry_881_current.csv')
 OUT = os.path.join(ROOT, 'data', 'processed', 'history', 'industry_index')
-META = os.path.join(ROOT, 'data', 'raw', 'history', 'industry_index', 'meta.json')
+META = os.path.join(ROOT, 'data', 'raw', 'history', 'industry_index', 'meta_current.json')
 
 
 def main(argv=None):
@@ -30,7 +31,7 @@ def main(argv=None):
     global BARS, META, OUT
     ap = argparse.ArgumentParser(description='行业指数层：逐日结构 + 末根截面')
     ap.add_argument('--bars', default=BARS, help='输入 K 线 CSV（bars_industry_881*.csv）')
-    ap.add_argument('--meta', default=META, help='输入 meta.json')
+    ap.add_argument('--meta', default=META, help='输入 meta*.json')
     ap.add_argument('--out', default=OUT, help='输出目录')
     a = ap.parse_args(argv)
     BARS, META, OUT = a.bars, a.meta, a.out
