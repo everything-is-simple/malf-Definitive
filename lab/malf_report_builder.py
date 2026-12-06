@@ -22,10 +22,14 @@ MALF 日报生成器（核心模块）
   - 大波段字段前缀 big_，小波段前缀 small_，来源必须分层
   - 分位字段 big_pct_cnt / big_pct_span 是纵向历史分位（已死同类波段池），
     不是当日横截面排位；每次出现必须注明
-  - 异动竖切：只报状态序列，不推断方向
+  - 阈值筛选竖切（04）：只报状态事实，不排序、不打分、不推断方向；
+    各节是阈值筛（换向 / 分位≥0.90），节内按代码升序，不是按分位高低
+  - 代码写法沿用底账 bars_all_history.csv，不归一化：沪市 .SH、北交所 .BJ、深市 6 位裸码
 """
 
+import argparse
 import csv
+import io
 import io
 import statistics
 import sys
@@ -46,11 +50,12 @@ IND_STATE   = ROOT / "data/processed/history/industry_index/last_state.csv"
 # 目录路由
 # ════════════════════════════════════════════════════════════
 
-def report_dir(date_str: str) -> Path:
-    """返回 reports/YYYY/MM/WXX/YYYY-MM-DD/，自动创建。"""
+def report_dir(date_str: str, out_root=None) -> Path:
+    """返回 reports/YYYY/MM/WXX/YYYY-MM-DD/，自动创建。out_root 指定则写到该根目录下。"""
     d = date.fromisoformat(date_str)
     iso_week = d.isocalendar()[1]
-    p = (ROOT / "reports"
+    base = Path(out_root) if out_root else ROOT / "reports"
+    p = (base
          / f"{d.year}"
          / f"{d.month:02d}"
          / f"W{iso_week:02d}"
@@ -241,7 +246,6 @@ def _pct2_raw(num, den) -> float:
     return num / den * 100.0 if den else 0.0
 
 
-
 def _rank(s):
     """把 0-1 分位显示为 xx.x%，空返回 —（带口径说明：纵向历史分位）。"""
     try:
@@ -277,6 +281,31 @@ def _median(vals):
 def _header_note(text: str) -> str:
     """在节标题下附来源注释行。"""
     return f"> {text}\n"
+
+
+# 申万分类快照文件名（名称 / 行业由 lab/daily_state.py 查这张表写入 state_*.csv）
+CLS_SOURCE = "最新个股申万行业分类(完整版-截至7月末).xlsx"
+
+
+def _meta_stats(rows: list) -> dict:
+    """名称/行业覆盖与缺口构成。分母 = 传入的行（调用方已筛 stale=0 且 processed=1）。
+
+    返回 {"total", "missing", "by": {".BJ", "SZ", ".SH"}}；缺 = name 或 ind1 任一为空。
+    """
+    miss = [r for r in rows
+            if not str(r.get("name") or "").strip()
+            or not str(r.get("ind1") or "").strip()]
+    by = defaultdict(int)
+    for r in miss:
+        s = r["sym"]
+        by[".BJ" if s.endswith(".BJ") else (".SH" if s.endswith(".SH") else "SZ")] += 1
+    return {"total": len(rows), "missing": len(miss), "by": by}
+
+
+def _meta_parts(st: dict) -> str:
+    """缺口构成：北交所 a + 深市 b + 沪市 c（只列非零项）。"""
+    names = [(".BJ", "北交所"), ("SZ", "深市"), (".SH", "沪市")]
+    return " + ".join(f"{n} {st['by'][k]:,}" for k, n in names if st["by"][k])
 
 
 # 字段中文映射（字段名 → 中文 + 来源）
@@ -334,6 +363,22 @@ def render_market(date_str: str, rows: list, breadth_rows: list) -> str:
     w(freshness_banner(date_str))
     w(_header_note(f"数据来源：`state_{date_str}.csv`；有成交非停牌标的（stale=0 且 processed=1）"))
     w(_header_note("口径：只数统计，不含任何收益、仓位或买卖判断。"))
+
+    # 元数据覆盖（分母 = 有成交）
+    st = _meta_stats(rows)
+    tot, miss, have = st["total"], st["missing"], st["total"] - st["missing"]
+    w(_header_note(
+        f"**元数据覆盖**：{have:,}/{tot:,} 只（{_pct2(have, tot)}）有名称与申万一级行业（name / ind1）；"
+        f"{miss:,} 只（{_pct2(miss, tot)}）名称为空、行业计入「（未分类）」"
+        + (f"，构成：{_meta_parts(st)}" if miss else "")
+        + f"。名称/行业来自申万分类快照 `{CLS_SOURCE}`，"
+          "查不到即快照里没有这个代码，不是漏统计。"
+    ))
+    w(_header_note(
+        "**代码格式**：沿用底账 `bars_all_history.csv` 的写法，未归一化——"
+        "沪市带 `.SH`、北交所带 `.BJ`、深市为 6 位裸码（不带 `.SZ`）；本目录各表代码列均按此显示。"
+        "按需查询（`lab/malf_query.py --symbols`）用 6 位裸码或带后缀写法都能匹配。"
+    ))
     w("\n")
 
     # ── 1. 大波段层 ─────────────────────────────
@@ -681,6 +726,17 @@ def render_industry(date_str: str, rows: list, layer: str = "big") -> str:
         abs_s = ind_absent_s[ind]
         w(f"| {ind} | {tot} | {alive} | {up} | {_pct2(up, alive)} "
           f"| {dn} | {adv} | {rai} | {wait} | {_pct2(abs_s, tot)} |\n")
+    w("\n")
+
+    # 「（未分类）」说明：是分类快照里没有这些代码，不是漏统计
+    st = _meta_stats(rows)
+    if st["missing"]:
+        w(_header_note(
+            f"**说明**：「（未分类）」{st['missing']:,} 只（占有成交 {_pct2(st['missing'], st['total'])}）"
+            f"= {_meta_parts(st)}。这些股票已计入上面「有成交（只）」列，"
+            f"只是申万分类快照 `{CLS_SOURCE}` 里没有它们的代码，所以没有行业可归。"
+        ))
+        w("\n")
 
     # 行业UP占比条形图（只选前12个有活波段的行业，按UP占比降序）
     ind_data = [(ind, ind_alive[ind], ind_up[ind], _pct2_raw(ind_up[ind], ind_alive[ind]))
@@ -804,7 +860,7 @@ def render_index(date_str: str) -> str:
 
 
 # ════════════════════════════════════════════════════════════
-# 04 异动个股竖切面
+# 04 阈值筛选个股竖切面（文件名沿用 04_异动个股_竖切.md，不改名以免动引用）
 # ════════════════════════════════════════════════════════════
 
 def render_wave_freq_table(layer: str, direction: str,
@@ -1003,7 +1059,8 @@ def render_time_series_table(sym: str, name: str, series: list,
                               freq_mode: str = "full") -> str:
     """单只股票的跨日序列表：先出并排快照，再出完整序列，最后出频次位置。
 
-    freq_mode="full"（05 按需，单只）出完整分布；"compact"（04 批量）只给位置。
+    freq_mode="full"（05 按需，单只）出完整序列 + 完整分布；
+    "compact"（04 批量）只给今昨对比 + 频次位置，不出完整序列（04 瘦身用）。
     """
     buf = io.StringIO()
     w = buf.write
@@ -1041,24 +1098,26 @@ def render_time_series_table(sym: str, name: str, series: list,
         today_s = series[-1]
         w(f"> 仅有今日数据，无法对比。\n\n")
 
-    # 大波段完整序列
-    w("*大波段（big_ 字段）*\n\n")
-    w("| 日期（date） | 方向（big_dir） | 三态（big_phase） | 推进只数（big_cnt） | 停滞根数（big_nsw） | 波龄（big_age） | 推进历史分位（big_pct_cnt） | 停滞历史分位（big_pct_span） |\n")
-    w("|---|---|---|---|---|---|---|---|\n")
-    for s in series:
-        w(f"| {s['date']} | {_dir_zh(s['big_dir'])} | {_phase_zh(s['big_phase'])} "
-          f"| {_f(s['big_cnt'])} | {_f(s['big_nsw'])} | {_f(s['big_age'])} "
-          f"| {_rank(s['big_pct_cnt'])} | {_rank(s['big_pct_span'])} |\n")
-    w("\n")
+    # 完整序列：只在 05 按需（full）出；04 compact 模式不出（瘦身）
+    if freq_mode != "compact":
+        # 大波段完整序列
+        w("*大波段（big_ 字段）*\n\n")
+        w("| 日期（date） | 方向（big_dir） | 三态（big_phase） | 推进只数（big_cnt） | 停滞根数（big_nsw） | 波龄（big_age） | 推进历史分位（big_pct_cnt） | 停滞历史分位（big_pct_span） |\n")
+        w("|---|---|---|---|---|---|---|---|\n")
+        for s in series:
+          w(f"| {s['date']} | {_dir_zh(s['big_dir'])} | {_phase_zh(s['big_phase'])} "
+            f"| {_f(s['big_cnt'])} | {_f(s['big_nsw'])} | {_f(s['big_age'])} "
+            f"| {_rank(s['big_pct_cnt'])} | {_rank(s['big_pct_span'])} |\n")
+        w("\n")
 
-    # 小波段完整序列
-    w("*小波段（small_ 字段）*\n\n")
-    w("| 日期（date） | 方向（small_dir） | 三态（small_phase） | 推进只数（small_n） | 停滞根数（small_nsw） | 波龄（small_age） |\n")
-    w("|---|---|---|---|---|---|\n")
-    for s in series:
-        w(f"| {s['date']} | {_dir_zh(s['small_dir'])} | {_phase_zh(s['small_phase'])} "
-          f"| {_f(s['small_n'])} | {_f(s['small_nsw'])} | {_f(s['small_age'])} |\n")
-    w("\n")
+        # 小波段完整序列
+        w("*小波段（small_ 字段）*\n\n")
+        w("| 日期（date） | 方向（small_dir） | 三态（small_phase） | 推进只数（small_n） | 停滞根数（small_nsw） | 波龄（small_age） |\n")
+        w("|---|---|---|---|---|---|\n")
+        for s in series:
+          w(f"| {s['date']} | {_dir_zh(s['small_dir'])} | {_phase_zh(s['small_phase'])} "
+            f"| {_f(s['small_n'])} | {_f(s['small_nsw'])} | {_f(s['small_age'])} |\n")
+        w("\n")
 
     # ── HH/HL（多头）/ LL/LH（空头）频次分布（需 pool_freq）──────────────
     if pool_freq and pool_freq.get("ok") and series:
@@ -1111,20 +1170,21 @@ def render_time_series_table(sym: str, name: str, series: list,
     return buf.getvalue()
 
 
-
 def render_motion(date_str: str, rows: list, prev_rows: list,
                   pool_freq: dict | None = None) -> str:
     buf = io.StringIO()
     w = buf.write
 
-    w(f"# 异动个股竖切面 · {date_str}\n\n")
+    w(f"# 阈值筛选个股竖切面（非排序） · {date_str}\n\n")
     w(_header_note(
         "数据来源：`state_*.csv` 多日对比；"
-        "各节是阈值筛（换向 / 分位≥0.90），不是排序、不是打分。"
+        "各节是阈值筛（换向 / 分位≥0.90），不是排序、不是打分；"
+        "节内按代码升序列出，不是按分位高低取前 N 名。"
     ))
     w(_header_note(
-        "竖切序列覆盖范围：当前目录下所有 state_*.csv 日期，"
-        "日期越少则序列越短。"
+        "每只只出「今昨对比快照」和「历史频次位置」两张表，不再附完整多日序列；"
+        "今 = 最新 state 日，昨 = 上一个 state 日。完整序列看 05 按需报告"
+        "（`lab/malf_query.py --symbols`）。"
     ))
     w(_header_note(
         "分位字段（big_pct_cnt / big_pct_span）：纵向历史分位（0–1），"
@@ -1155,18 +1215,23 @@ def render_motion(date_str: str, rows: list, prev_rows: list,
 
     for rule_key, rule_fn in MOTION_RULES.items():
         matched = [r for r in rows if rule_fn(r, prev_map)]
-        w(f"## {MOTION_ZH[rule_key]}（{len(matched)} 只）\n\n")
+        n_all = len(matched)
         if not matched:
-            w("（今日无此类异动）\n\n")
+            w(f"## {MOTION_ZH[rule_key]}（0 只｜阈值筛，代码升序）\n\n")
+            w("（今日无此类）\n\n")
             continue
 
-        # 只数上限：换向类全出，分位类最多50只（按代码升序）
+        # 只数上限：换向类全出，分位类最多50只（按代码升序，不是按分位高低）
         is_rank_rule = "分位" in rule_key
+        limit_note = ""
         if is_rank_rule and len(matched) > 50:
-            w(f"> 共 {len(matched)} 只，以下列出前 50 只（代码升序）。完整名单见 `state_{date_str}.csv`。\n\n")
+            limit_note = f"，按代码升序只列前 50 只"
+            w(f"> 共 {len(matched)} 只，按代码升序只列前 50 只（不是按分位高低取名次）；"
+              f"完整名单见 `state_{date_str}.csv`。\n\n")
             matched = sorted(matched, key=lambda r: r["sym"])[:50]
         else:
             matched = sorted(matched, key=lambda r: r["sym"])
+        w(f"## {MOTION_ZH[rule_key]}（{n_all} 只｜阈值筛，代码升序{limit_note}）\n\n")
 
         for r in matched:
             sym  = r["sym"]
@@ -1396,9 +1461,10 @@ def freshness_banner(date_str: str) -> str:
 # 主入口：生成当日全部日报文件
 # ════════════════════════════════════════════════════════════
 
-def build_daily(date_str: str, prev_date_str: str = None) -> Path:
+def build_daily(date_str: str, prev_date_str: str = None, out_root=None) -> Path:
     """
     生成当日完整日报，写入 reports/YYYY/MM/WXX/YYYY-MM-DD/ 下5个文件。
+    out_root 指定则写到该根目录下（测试/预览用），缺省 reports/。
     返回报告目录 Path。
     """
     rows      = load_state(date_str)
@@ -1406,7 +1472,7 @@ def build_daily(date_str: str, prev_date_str: str = None) -> Path:
     bh        = load_breadth_history()
     pool_freq = load_dead_pool_freq()
 
-    out = report_dir(date_str)
+    out = report_dir(date_str, out_root)
 
     files = {
         "00_全市场横切.md":    render_market(date_str, rows, bh),
@@ -1421,3 +1487,33 @@ def build_daily(date_str: str, prev_date_str: str = None) -> Path:
         (out / fname).write_text(content, encoding="utf-8")
 
     return out
+
+
+def main(argv=None) -> int:
+    """
+    命令行入口（手工重出某日日报用）。
+
+    python lab/malf_report_builder.py --date 2026-12-01
+    python lab/malf_report_builder.py --date 2026-12-01 --out data/processed/reports_test_1206
+    --prev 缺省取早于 --date 的最近一个 state 日；--out 缺省写 reports/。
+    """
+    ap = argparse.ArgumentParser(description="生成某日 MALF 日报 00–04")
+    ap.add_argument("--date", required=True, help="交易日 YYYY-MM-DD")
+    ap.add_argument("--prev", default=None,
+                    help="对比的上一 state 日（缺省：早于 --date 的最近一个 state 日）")
+    ap.add_argument("--out", default=None, help="输出根目录（缺省 reports/）")
+    a = ap.parse_args(argv)
+
+    older = [d for d in available_state_dates() if d < a.date]
+    prev = a.prev or (older[-1] if older else None)
+    out = build_daily(a.date, prev, out_root=a.out)
+    print(f"日期 {a.date}，对比日 {prev or '（无）'}")
+    for p in sorted(out.glob("*.md")):
+        t = p.read_text(encoding="utf-8")
+        print(f"  {p.name}: {len(t.encode('utf-8')):,} B / {t.count(chr(10)):,} 行")
+    print(f"-> {out}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
