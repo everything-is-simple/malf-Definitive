@@ -40,13 +40,16 @@
   `--limit` 只读不写池。
 """
 import argparse
+import contextlib
 import hashlib
 import json
 import multiprocessing as mp
 import os
 import re
 import sys
+import tempfile
 import time
+import traceback
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
@@ -838,5 +841,137 @@ def main():
         " ".join("%s=%.1f" % (k, v) for k, v in STAGES.items()), sum(STAGES.values())))
 
 
+# ---------------------------------------------------------------------------
+# 运行账（2026-12-06 T-106，工程变更路径：只加账，不改业务）
+# 目的：人推一把时留下可查日志与一条状态；失败不再只剩终端一行。
+# 边界：不改引擎调用、不改产物字段、不改退出码；路径可用环境变量外指
+#       （MALF_LOG_DIR / MALF_STATUS_PATH），供 smoke 与测试隔离。
+# ---------------------------------------------------------------------------
+class _TeeStream(object):
+    """同时写终端与日志文件；写出的内容与原先完全相同。"""
+
+    def __init__(self, *streams):
+        self._streams = streams
+
+    def write(self, data):
+        for stream in self._streams:
+            stream.write(data)
+
+    def flush(self):
+        for stream in self._streams:
+            try:
+                stream.flush()
+            except Exception:
+                pass
+
+    def __getattr__(self, name):
+        return getattr(self._streams[0], name)
+
+
+def _peek_argv(argv, names):
+    found = {}
+    for i, item in enumerate(argv):
+        if item in names and i + 1 < len(argv):
+            found[item.lstrip("-").replace("-", "_")] = argv[i + 1]
+    return found
+
+
+def _isolated(out_path):
+    """out 落在系统临时目录时视为隔离运行（测试 / 演练）：账本不进生产路径。
+
+    否则 tests 里以 subprocess 调本脚本，会把生产 data/state/incr_status.json
+    覆盖成 2 只临时数据的状态（与 T-103 缓存被覆盖同类）。
+    """
+    if not out_path:
+        return False
+    base = os.path.normcase(os.path.abspath(tempfile.gettempdir()))
+    target = os.path.normcase(os.path.abspath(out_path))
+    return target == base or target.startswith(base + os.sep)
+
+
+def _runlog_path(run_id, out_path=None):
+    if _isolated(out_path):
+        os.makedirs(out_path, exist_ok=True)
+        return os.path.join(out_path, "incr_run.log")
+    log_dir = os.environ.get("MALF_LOG_DIR") or os.path.join(ROOT, "data", "logs")
+    os.makedirs(log_dir, exist_ok=True)
+    stamp = time.strftime("%Y-%m-%d_%H%M%S")
+    safe = "".join(c if (c.isalnum() or c in "-_.") else "_" for c in run_id)[:60]
+    return os.path.join(log_dir, "incr_%s_%s.log" % (stamp, safe))
+
+
+def _status_file(out_path=None):
+    if _isolated(out_path):
+        return os.path.join(out_path, "incr_status.json")
+    return os.environ.get("MALF_STATUS_PATH") or os.path.join(
+        ROOT, "data", "state", "incr_status.json")
+
+
+def _emit_status(base, status, exit_code, started, detail=None):
+    payload = dict(base)
+    payload.update(
+        status=status,
+        exit_code=exit_code,
+        finished_at=time.strftime("%Y-%m-%d %H:%M:%S"),
+        duration_s=round(time.time() - started, 2),
+        stages={k: round(v, 2) for k, v in STAGES.items()},
+        stages_total_s=round(sum(STAGES.values()), 2),
+    )
+    if detail:
+        payload["error"] = detail
+    try:
+        _write_json_atomic(_status_file(base.get("out")), payload)
+    except Exception as exc:
+        print("[runlog] status not written: %s" % exc, file=sys.stderr)
+
+
+def _run_logged(fn):
+    """给 main 套一层账：stdout 双写日志、退出码与状态落盘。行为与退出码不变。"""
+    started = time.time()
+    started_at = time.strftime("%Y-%m-%d %H:%M:%S")
+    peeked = _peek_argv(sys.argv[1:], ("--run-id", "--out", "--prev-run", "--limit"))
+    run_id = peeked.get("run_id") or "unknown"
+    limit = peeked.get("limit")
+    base = dict(run_id=run_id, out=peeked.get("out"),
+                prev_run=peeked.get("prev_run"),
+                limit=int(limit) if limit and limit.isdigit() else None,
+                started_at=started_at, pid=os.getpid())
+    try:
+        log_path = _runlog_path(run_id, peeked.get("out"))
+        base["log_path"] = log_path
+        log = open(log_path, "a", encoding="utf-8")
+    except Exception as exc:
+        print("[runlog] log unavailable (%s); continue without log" % exc, file=sys.stderr)
+        return fn()
+
+    try:
+        log.write("# argv: %s\n" % " ".join(sys.argv))
+        log.write("# start: %s pid=%d\n" % (started_at, os.getpid()))
+        log.flush()
+        tee = _TeeStream(sys.stdout, log)
+        with contextlib.redirect_stdout(tee), contextlib.redirect_stderr(tee):
+            try:
+                fn()
+            except SystemExit as exc:
+                code = exc.code if isinstance(exc.code, int) else (0 if exc.code is None else 1)
+                detail = None if code == 0 else "exit %s" % (exc.code,)
+                if run_id != "unknown":
+                    _emit_status(base, "ok" if code == 0 else "blocked", code, started, detail)
+                raise
+            except BaseException:
+                trace = traceback.format_exc()
+                log.write("\n# traceback\n%s\n" % trace)
+                if run_id != "unknown":
+                    _emit_status(base, "failed", 1, started, trace.strip().splitlines()[-1])
+                raise
+            else:
+                if run_id != "unknown":
+                    _emit_status(base, "ok", 0, started)
+            finally:
+                log.flush()
+    finally:
+        log.close()
+
+
 if __name__ == "__main__":
-    main()
+    _run_logged(main)

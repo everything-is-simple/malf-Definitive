@@ -36,6 +36,9 @@ from pathlib import Path
 ROOT = Path(__file__).parent.parent
 STATE_DIR   = ROOT / "data/processed/history/daily"
 BREADTH_CSV = ROOT / "data/processed/history/breadth/breadth_daily.csv"
+# 2026-12-06：breadth_daily.csv 是 37 列历史底账，11-27 后未再追加。
+# state_*.csv 能算出同一口径（UP只数/有成交只数），补齐行只写两列落在这里，不动底账。
+BREADTH_STATE_CSV = ROOT / "data/processed/history/breadth/breadth_state.csv"
 IND_STATE   = ROOT / "data/processed/history/industry_index/last_state.csv"
 
 
@@ -80,14 +83,55 @@ def load_state(date_str: str) -> list:
     return [r for r in rows if r["stale"] == "0" and r["processed"] == "1"]
 
 
+def _breadth_row_from_state(date_str: str):
+    """用当日 state 行算 big_up_sh（UP只数 / 有成交只数），与手册 §2.3 同口径。"""
+    rows = load_state(date_str)
+    if not rows:
+        return None
+    up = sum(1 for r in rows if r["big_dir"] == "UP" and r["big_phase"] != "")
+    return {"date": date_str, "big_up_sh": f"{up / len(rows):.6f}"}
+
+
 def load_breadth_history() -> list:
-    if not BREADTH_CSV.exists():
-        return []
+    """底账 breadth_daily.csv + 补齐 breadth_state.csv + 缺失 state 日现算。
+
+    补齐规则：凡有 state_*.csv 而底账没有的日期，按同一口径补一行；
+    只补 date / big_up_sh，不改 37 列底账。补出来的行落 breadth_state.csv，
+    下次直接读，保证连续两天跑时 run_len / 段长不因缺日而断。
+    """
     rows = []
-    with open(BREADTH_CSV, encoding="utf-8") as f:
-        for r in csv.DictReader(f):
-            if r.get("big_up_sh", "").strip():
-                rows.append(r)
+    if BREADTH_CSV.exists():
+        with open(BREADTH_CSV, encoding="utf-8") as f:
+            for r in csv.DictReader(f):
+                if r.get("big_up_sh", "").strip():
+                    rows.append({"date": r["date"], "big_up_sh": r["big_up_sh"]})
+
+    have = {r["date"] for r in rows}
+    if BREADTH_STATE_CSV.exists():
+        with open(BREADTH_STATE_CSV, encoding="utf-8") as f:
+            for r in csv.DictReader(f):
+                if r.get("date") and r.get("big_up_sh", "").strip() and r["date"] not in have:
+                    rows.append({"date": r["date"], "big_up_sh": r["big_up_sh"]})
+                    have.add(r["date"])
+
+    added = []
+    for d in available_state_dates():
+        if d in have:
+            continue
+        row = _breadth_row_from_state(d)
+        if row:
+            rows.append(row)
+            added.append(row)
+
+    if added:
+        new_file = not BREADTH_STATE_CSV.exists()
+        BREADTH_STATE_CSV.parent.mkdir(parents=True, exist_ok=True)
+        with open(BREADTH_STATE_CSV, "a", encoding="utf-8", newline="") as f:
+            if new_file:
+                f.write("date,big_up_sh\n")
+            for r in added:
+                f.write(f"{r['date']},{r['big_up_sh']}\n")
+
     return sorted(rows, key=lambda x: x["date"])
 
 
@@ -794,7 +838,10 @@ def render_wave_freq_table(layer: str, direction: str,
         n_total = sum(n_freq.values())
         n_max   = max(n_freq.keys())
         w(f"*{layer_zh}{dir_zh} · {hh_label}历史频次（来源 dead_pools.json · n / cnt 字段，全市场已死同向波段池）*\n\n")
-        w(f"> 当前波段：**{hh_label[0:2]}({cur_n})**；历史池共 **{n_total:,}** 条同向已死波段；最大值 {hh_label[0:2]}({n_max})。\n")
+        if cur_n is None:
+            w(f"> 本节是全市场分布（不标当前）；历史池共 **{n_total:,}** 条同向已死波段；最大值 {hh_label[0:2]}({n_max})。\n")
+        else:
+            w(f"> 当前波段：**{hh_label[0:2]}({cur_n})**；历史池共 **{n_total:,}** 条同向已死波段；最大值 {hh_label[0:2]}({n_max})。\n")
         if cur_n is not None and n_total > 0:
             # 分位：池内严格小于 cur_n 的条数 / 总条数
             cnt_lt = sum(v for k, v in n_freq.items() if k < cur_n)
@@ -854,6 +901,39 @@ def render_wave_freq_table(layer: str, direction: str,
             w("```\n\n")
 
     return buf.getvalue()
+
+
+def _freq_rows(layer: str, direction: str,
+               cur_n: int | None, cur_hl: int | None,
+               freq: dict) -> list:
+    """压缩版的表行：只给当前值在池中的位置，不出全量分布（04 每只股票用）。"""
+    up = (direction == "UP")
+    hh_label = "HH" if up else "LL"
+    hl_label = "HL" if up else "LH"
+    layer_zh = "大波段" if layer == "big" else "小波段"
+
+    n_freq  = freq.get("n", {})
+    hl_freq = freq.get("hl", {}) if layer == "small" else {}
+
+    rows = []
+    if n_freq and cur_n is not None:
+        total = sum(n_freq.values())
+        lt = sum(v for k, v in n_freq.items() if k < cur_n)
+        rows.append((f"{layer_zh} {hh_label}", f"{hh_label}({cur_n})",
+                     f"{total:,}", f"{lt / total * 100:.1f}%", f"{lt:,}",
+                     f"{hh_label}({max(n_freq)})"))
+    if hl_freq:
+        total = sum(hl_freq.values())
+        if cur_hl is not None:
+            lt = sum(v for k, v in hl_freq.items() if k < cur_hl)
+            rows.append((f"{layer_zh} {hl_label}", f"{hl_label}({cur_hl})",
+                         f"{total:,}", f"{lt / total * 100:.1f}%", f"{lt:,}",
+                         f"{hl_label}({max(hl_freq)})"))
+        else:
+            rows.append((f"{layer_zh} {hl_label}", "—（state 无此字段）",
+                         f"{total:,}", "—", "—",
+                         f"{hl_label}({max(hl_freq)})"))
+    return rows
 
 
 # 异动筛选规则（五类，只报事实，不预测）
@@ -919,8 +999,12 @@ def _get_time_series(sym: str, all_dates: list) -> list:
 
 
 def render_time_series_table(sym: str, name: str, series: list,
-                              pool_freq: dict | None = None) -> str:
-    """单只股票的跨日序列表：先出并排快照（最近两日大小层对比），再出完整序列，最后出 HH/HL 频次分布。"""
+                              pool_freq: dict | None = None,
+                              freq_mode: str = "full") -> str:
+    """单只股票的跨日序列表：先出并排快照，再出完整序列，最后出频次位置。
+
+    freq_mode="full"（05 按需，单只）出完整分布；"compact"（04 批量）只给位置。
+    """
     buf = io.StringIO()
     w = buf.write
 
@@ -979,33 +1063,50 @@ def render_time_series_table(sym: str, name: str, series: list,
     # ── HH/HL（多头）/ LL/LH（空头）频次分布（需 pool_freq）──────────────
     if pool_freq and pool_freq.get("ok") and series:
         last = series[-1]
-        # 大波段：HH（多头）/ LL（空头）
         big_dir = last.get("big_dir", "")
         big_n   = _safe_float(last.get("big_cnt", ""))
-        if big_dir in ("UP", "DN") and big_n is not None:
-            big_n_int   = int(big_n)
-            hh_or_ll    = "HH" if big_dir == "UP" else "LL"
-            w(f"### 大波段 {hh_or_ll} 历史频次（当前实际 {hh_or_ll}={big_n_int}）\n\n")
-            w(render_wave_freq_table(
-                "big", big_dir, big_n_int, None,
-                pool_freq.get("big", {}).get(big_dir, {})
-            ))
-        # 小波段：HH/HL（多头）/ LL/LH（空头）
         small_dir = last.get("small_dir", "")
         small_n   = _safe_float(last.get("small_n", ""))
         # small_hl：活波段 HL/LH 计数 state CSV 暂无此字段，cur_hl 传 None；
-        # 频次表仍出全量历史 HL/LH 分布（不标 ◀ 当前），待 Service 输出后自动启用。
+        # 频次仍出分布，待 Service 输出后自动启用。
         small_hl     = _safe_float(last.get("small_hl", ""))
         small_hl_int = int(small_hl) if small_hl is not None else None
-        if small_dir in ("UP", "DN") and small_n is not None:
-            small_n_int = int(small_n)
-            hh_or_ll_s  = "HH" if small_dir == "UP" else "LL"
-            hl_or_lh_s  = "HL" if small_dir == "UP" else "LH"
-            w(f"### 小波段 {hh_or_ll_s}/{hl_or_lh_s} 历史频次（当前实际 {hh_or_ll_s}={small_n_int}；{hl_or_lh_s} 来自已死波段全量分布）\n\n")
-            w(render_wave_freq_table(
-                "small", small_dir, small_n_int, small_hl_int,
-                pool_freq.get("small", {}).get(small_dir, {})
-            ))
+
+        if freq_mode == "compact":
+            # 04 用：全市场分布已在文件开头印过一次，这里只给位置（大小层合并一张表）
+            rows = []
+            if big_dir in ("UP", "DN") and big_n is not None:
+                rows += _freq_rows("big", big_dir, int(big_n), None,
+                                   pool_freq.get("big", {}).get(big_dir, {}))
+            if small_dir in ("UP", "DN") and small_n is not None:
+                rows += _freq_rows("small", small_dir, int(small_n), small_hl_int,
+                                   pool_freq.get("small", {}).get(small_dir, {}))
+            if rows:
+                w("**历史频次位置（全市场同向已死波段池；分布见本文件开头）**\n\n")
+                w("| 层·指标 | 当前值 | 历史池（条） | 历史分位 | 池内低于当前 | 池最大值 |\n")
+                w("|---|---|---|---|---|---|\n")
+                for a, b, c, d, e, f in rows:
+                    w(f"| {a} | {b} | {c} | {d} | {e} | {f} |\n")
+                w("\n")
+        else:
+            # 05 按需看单只：出完整分布，方便对照
+            if big_dir in ("UP", "DN") and big_n is not None:
+                big_n_int = int(big_n)
+                hh_or_ll  = "HH" if big_dir == "UP" else "LL"
+                w(f"### 大波段 {hh_or_ll} 历史频次（当前实际 {hh_or_ll}={big_n_int}）\n\n")
+                w(render_wave_freq_table(
+                    "big", big_dir, big_n_int, None,
+                    pool_freq.get("big", {}).get(big_dir, {})
+                ))
+            if small_dir in ("UP", "DN") and small_n is not None:
+                small_n_int = int(small_n)
+                hh_or_ll_s  = "HH" if small_dir == "UP" else "LL"
+                hl_or_lh_s  = "HL" if small_dir == "UP" else "LH"
+                w(f"### 小波段 {hh_or_ll_s}/{hl_or_lh_s} 历史频次（当前实际 {hh_or_ll_s}={small_n_int}；{hl_or_lh_s} 来自已死波段全量分布）\n\n")
+                w(render_wave_freq_table(
+                    "small", small_dir, small_n_int, small_hl_int,
+                    pool_freq.get("small", {}).get(small_dir, {})
+                ))
 
     return buf.getvalue()
 
@@ -1019,7 +1120,7 @@ def render_motion(date_str: str, rows: list, prev_rows: list,
     w(f"# 异动个股竖切面 · {date_str}\n\n")
     w(_header_note(
         "数据来源：`state_*.csv` 多日对比；"
-        "异动定义见各节标题，只报状态事实，不预测后续方向。"
+        "各节是阈值筛（换向 / 分位≥0.90），不是排序、不是打分。"
     ))
     w(_header_note(
         "竖切序列覆盖范围：当前目录下所有 state_*.csv 日期，"
@@ -1033,6 +1134,24 @@ def render_motion(date_str: str, rows: list, prev_rows: list,
 
     all_dates = available_state_dates()
     prev_map  = _build_prev_map(prev_rows)
+
+    # ── 历史频次背景：全市场分布只印一次，个股块不再重复 ─────────
+    if pool_freq and pool_freq.get("ok"):
+        w("## 〇、历史频次背景（全市场同向已死波段池，只印一次）\n\n")
+        w(_header_note("个股块只给当前值在池中的位置；完整分布见本节，避免同一张表重复几百遍。"))
+        w("\n")
+        for layer, dir_, title in [
+            ("big",   "UP", "大波段 · 向上（多头）"),
+            ("big",   "DN", "大波段 · 向下（空头）"),
+            ("small", "UP", "小波段 · 向上（多头）"),
+            ("small", "DN", "小波段 · 向下（空头）"),
+        ]:
+            w(f"### {title}\n\n")
+            w(render_wave_freq_table(
+                layer, dir_, None, None,
+                pool_freq.get(layer, {}).get(dir_, {})
+            ))
+        w("---\n\n")
 
     for rule_key, rule_fn in MOTION_RULES.items():
         matched = [r for r in rows if rule_fn(r, prev_map)]
@@ -1053,7 +1172,8 @@ def render_motion(date_str: str, rows: list, prev_rows: list,
             sym  = r["sym"]
             name = r.get("name", "")
             series = _get_time_series(sym.split(".")[0], all_dates)
-            w(render_time_series_table(sym, name, series, pool_freq=pool_freq))
+            w(render_time_series_table(sym, name, series,
+                                       pool_freq=pool_freq, freq_mode="compact"))
 
     w("---\n\n*本文件只描述结构，不产生买卖信号。*\n")
     return buf.getvalue()

@@ -12,6 +12,9 @@ data/
 docs/pictures/
 _shot_*.png
 
+# 日报产物只留本机（2026-12-06）：一次 1MB 级，日更会撑大仓库；要看的看 reports/ 目录
+reports/
+
 # 归档区（v1.0–v3.0 历史版本 + 原版书籍 + 书页图）只留本机，不进远端
 # 2026-11-27 用户裁决：docs/archive 全部登记忽略
 docs/archive/
