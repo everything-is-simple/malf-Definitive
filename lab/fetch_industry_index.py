@@ -39,7 +39,17 @@ def ms(y, m, d):
     return int(dt.datetime(y, m, d, tzinfo=dt.timezone.utc).timestamp() * 1000)
 
 
-def main():
+def main(argv=None):
+    import argparse
+    ap = argparse.ArgumentParser(description='取 881xxx 一级行业指数日线')
+    ap.add_argument('--start', default='2021-11-28', help='窗口起点（含），默认与首次建库一致')
+    ap.add_argument('--end', default='2026-11-28', help='窗口终点（含）')
+    ap.add_argument('--out-csv', default=CSV_OUT, help='输出 K 线 CSV（默认覆盖原文件）')
+    ap.add_argument('--out-meta', default=META, help='输出 meta.json')
+    ap.add_argument('--out-prefix', default='industry_881_batch_', help='原始批次文件名前缀')
+    a = ap.parse_args(argv)
+    y0, m0, d0 = (int(x) for x in a.start.split('-'))
+    y1, m1, d1 = (int(x) for x in a.end.split('-'))
     os.makedirs(OUTDIR, exist_ok=True)
     if not os.path.exists(CAT):
         cli(['index', 'catalog', '--tag', 'industry', '--output', CAT, '--file-format', 'json'])
@@ -47,11 +57,11 @@ def main():
     lv1 = [x for x in items if x['thscode'].startswith('881')]
     print('一级行业指数 %d 个（目录共 %d）' % (len(lv1), len(items)))
 
-    start, end = ms(2021, 11, 28), ms(2026, 11, 28)
+    start, end = ms(y0, m0, d0), ms(y1, m1, d1)
     groups = []
     for i in range(0, len(lv1), BATCH):
         chunk = lv1[i:i + BATCH]
-        out = os.path.join(EXT, 'industry_881_batch_%02d.json' % (i // BATCH))
+        out = os.path.join(EXT, a.out_prefix + '%02d.json' % (i // BATCH))
         codes = ','.join(x['thscode'] for x in chunk)
         r = cli(['index', 'history-batch', '--thscodes', codes,
                  '--start-ms', str(start), '--end-ms', str(end),
@@ -76,18 +86,18 @@ def main():
                 b['date_ms'] / 1000, tz=dt.timezone(dt.timedelta(hours=8))).strftime('%Y-%m-%d')
             rows.append((code, day, b['open_price'], b['high_price'], b['low_price'], b['close_price']))
     rows.sort(key=lambda t: (t[0], t[1]))
-    with open(CSV_OUT, 'w', encoding='utf-8', newline='') as f:
+    with open(a.out_csv, 'w', encoding='utf-8', newline='') as f:
         w = csv.writer(f)
         w.writerow(['symbol', 'date', 'open', 'high', 'low', 'close'])
         w.writerows(rows)
 
     meta = dict(source='hithink index history-batch (881xxx 一级)',
-                window=['2021-11-28', '2026-11-28'], indices=len(per), bars=len(rows),
+                window=[a.start, a.end], indices=len(per), bars=len(rows),
                 min_bars=min(per.values()), max_bars=max(per.values()),
                 names=names, bars_per_code=per)
-    json.dump(meta, open(META, 'w', encoding='utf-8'), ensure_ascii=False, indent=1)
+    json.dump(meta, open(a.out_meta, 'w', encoding='utf-8'), ensure_ascii=False, indent=1)
     print('写出 %s：%d 只、%d 根；区间 %s ~ %s'
-          % (CSV_OUT, len(per), len(rows), rows[0][1], rows[-1][1]))
+          % (a.out_csv, len(per), len(rows), rows[0][1], rows[-1][1]))
 
 
 if __name__ == '__main__':

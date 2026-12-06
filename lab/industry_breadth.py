@@ -25,7 +25,15 @@ OUT = os.path.join(ROOT, 'data', 'processed', 'history', 'industry_index')
 META = os.path.join(ROOT, 'data', 'raw', 'history', 'industry_index', 'meta.json')
 
 
-def main():
+def main(argv=None):
+    import argparse
+    global BARS, META, OUT
+    ap = argparse.ArgumentParser(description='行业指数层：逐日结构 + 末根截面')
+    ap.add_argument('--bars', default=BARS, help='输入 K 线 CSV（bars_industry_881*.csv）')
+    ap.add_argument('--meta', default=META, help='输入 meta.json')
+    ap.add_argument('--out', default=OUT, help='输出目录')
+    a = ap.parse_args(argv)
+    BARS, META, OUT = a.bars, a.meta, a.out
     rows = collections.defaultdict(list)
     for x in csv.DictReader(open(BARS, encoding='utf-8')):
         rows[x['symbol']].append((x['date'], float(x['open']), float(x['high']),

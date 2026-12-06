@@ -5,6 +5,8 @@
   python lab\\daily_state.py                # 同步（增量）→ 全量跑 → 出表
   python lab\\daily_state.py --no-sync      # 不同步，直接用现有 bars
   python lab\\daily_state.py --limit 200    # 冒烟测试：只跑前 200 只（按代码序）
+  python lab\\daily_state.py --asof 2026-12-02   # 重建历史快照：K 线截到该日再跑引擎（不同步）
+  python lab\\daily_state.py --asof ... --out-dir 目录   # 重建到别处：不写 last_run、不 diff、不出日报
 
 数据分层：
   base  data/raw/history/bars_all_history.csv   全历史底座（不定期重建，见 lab/build_history.py）
@@ -263,7 +265,25 @@ def main():
     ap.add_argument('--limit', type=int, default=0, help='冒烟测试：只跑前 N 只')
     ap.add_argument('--status', action='store_true',
                     help='只查数据鲜度，不跑引擎（秒级返回）')
+    ap.add_argument('--asof', default=None,
+                    help='重建历史快照：把 K 线截到该日（YYYY-MM-DD）后跑引擎；隐含 --no-sync')
+    ap.add_argument('--out-dir', default=None,
+                    help='state/summary 输出目录；非默认目录时不写 last_run.json、不做 diff、不出日报')
     a = ap.parse_args()
+    rebuild = bool(a.asof)
+    if rebuild:
+        a.no_sync = True
+    custom_out = bool(a.out_dir)
+    out_dir = a.out_dir or OUT
+
+    # --asof：截断日合法性
+    asof = None
+    if rebuild:
+        import datetime as _dt
+        try:
+            asof = _dt.date.fromisoformat(a.asof).isoformat()
+        except ValueError:
+            sys.exit('--asof 必须是 YYYY-MM-DD：%r' % a.asof)
 
     # ── --status：快速鲜度报告 ──────────────────────────────────
     if a.status:
@@ -291,6 +311,11 @@ def main():
     if not a.no_sync:
         sync_stat = sync()
     rows, syms = load_bars(a.limit)
+    if rebuild:
+        n0 = sum(len(v) for v in rows.values())
+        rows = {s: [b for b in v if b[0] <= asof] for s, v in rows.items()}
+        n1 = sum(len(v) for v in rows.values())
+        print('截断到 %s：%d 根 → %d 根（去掉 %d 根）' % (asof, n0, n1, n0 - n1), flush=True)
 
     # AQ-11 C1：交易日历唯一来源（上证指数日线），供 gap_bars 审计字段
     cal_rows = read_day('sh', '000001') or []
@@ -375,8 +400,8 @@ def main():
             stale_dates[st['date']] += 1
         recs.append(rec)
 
-    os.makedirs(OUT, exist_ok=True)
-    path = os.path.join(OUT, 'state_%s.csv' % last_date)
+    os.makedirs(out_dir, exist_ok=True)
+    path = os.path.join(out_dir, 'state_%s.csv' % last_date)
     keys = list(recs[0].keys())
     with open(path, 'w', encoding='utf-8-sig', newline='') as f:
         w = csv.DictWriter(f, fieldnames=keys)
@@ -389,12 +414,13 @@ def main():
 
     # 每日状态迁移 diff（与上一份 state_*.csv 逐只比对；失败不拖垮主流程）
     diff_stat = None
-    try:
-        sys.path.insert(0, os.path.join(ROOT, 'lab'))
-        from daily_diff import write_diff
-        diff_stat = write_diff(path, OUT, verbose=False)
-    except Exception as e:
-        print('   diff 跳过：%s: %s' % (type(e).__name__, e))
+    if not custom_out:
+        try:
+            sys.path.insert(0, os.path.join(ROOT, 'lab'))
+            from daily_diff import write_diff
+            diff_stat = write_diff(path, OUT, verbose=False)
+        except Exception as e:
+            print('   diff 跳过：%s: %s' % (type(e).__name__, e))
 
     fresh = [r for r in recs if r['stale'] == 0]
     ages_b = [r['big_age'] for r in fresh if isinstance(r['big_age'], int)]
@@ -420,11 +446,13 @@ def main():
         diff=diff_stat,
         elapsed_s=round(time.time() - t0, 1),
         universe=len(syms), csv_rows=len(recs),
+        asof=asof,
     )
-    with open(os.path.join(OUT, 'summary_%s.json' % last_date), 'w', encoding='utf-8') as f:
+    with open(os.path.join(out_dir, 'summary_%s.json' % last_date), 'w', encoding='utf-8') as f:
         json.dump(summary, f, ensure_ascii=False, indent=1)
-    with open(os.path.join(OUT, 'last_run.json'), 'w', encoding='utf-8') as f:
-        json.dump(summary, f, ensure_ascii=False, indent=1)
+    if not custom_out and not rebuild:   # 重建快照不冒充「最近一次运行」回执
+        with open(os.path.join(OUT, 'last_run.json'), 'w', encoding='utf-8') as f:
+            json.dump(summary, f, ensure_ascii=False, indent=1)
 
     # 控制台回执（给人看的四块）
     print('\n== 回执 ==')
@@ -445,8 +473,12 @@ def main():
                  '，'.join('%s %d' % (k, v) for k, v in diff_stat['by_field'].items()),
                  dict(diff_stat['big_dir_turns']) or '—'))
     print('-> %s' % path)
+    if rebuild:
+        print('（重建快照：K 线截到 %s，事后重建，非当日实跑；summary 含 asof 字段）' % asof)
 
     # ── 自动生成每日结构报告（写入 reports/YYYY/MM/WXX/YYYY-MM-DD/）──────────────
+    if custom_out:
+        return
     try:
         from malf_report_builder import build_daily, available_state_dates
         all_dates = available_state_dates()
