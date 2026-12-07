@@ -29,7 +29,7 @@ flowchart LR
 | `data/processed/` | 脚本产物，一次实跑一个文件夹 | 不手改，删了能重跑 |
 | `lab/` | 实验脚本；`figs/` 是看图用的未编号图；`legacy/` 是旧稿 | 一个脚本只做一件事，只用 Python 标准库 |
 | `malf/` | 权威实现（2026-11-26 定义层签完后建）：`core.py` 引擎、`percentile.py` 分位、`service.py`（O7 Service scalar schema **v1.3**，**61 键**，`wave-position-v1.3` / `malf-service-v1.3`；v1.2 新增 P32 `prior_dir` / P33 `beyond_frame` / P34 `box_type` 三个派生读数；v1.3 P34 升乙口径并新增 `consolidation_birth_bar`）、`snapshot.py`（快照序列化与续算入口）；`python -m malf` 全样本首跑并自核对。2026-11-27 起倒算继承的读数按时点算（P28）；同日起两层按同一根对齐（P30）：快照带守护序列与三态，另报两层关系 | 封账后只读 |
-| `tests/` | 测试：引擎 golden、分位契约、P28 倒算继承、P28 截断重放、P30 两层三态与关系、P20 盘整边界、Service 61 键覆盖与校验器、R8 歧义口径、断点续传、v1.2 三派生字段、v1.3 闪破判定与回归、快照/续算/增量/边界闸相关测试（**229 例**；2026-12-05 封账时 177 例；T-108 新增 `test_report_builder_display.py` 11 例、T-111 新增 `test_fetch_industry_index_daily.py` 10 例；T-113 `test_daily_state_identity.py` 3 例、T-115 `test_sw_classification.py` 3 例、T-116/118 `test_rebuild_history.py` 25 例。2026-12-07 18:19 全量实跑 `Ran 229 tests`，断言失败 0；60 例报错全部是测试临时目录清理被系统拒删（WinError 5，见问题清单 L-05），不是规则失败） | 改引擎必须全绿 |
+| `tests/` | 测试：引擎 golden、分位契约、P28 倒算继承、P28 截断重放、P30 两层三态与关系、P20 盘整边界、Service 61 键覆盖与校验器、R8 歧义口径、断点续传、v1.2 三派生字段、v1.3 闪破判定与回归、快照/续算/增量/边界闸相关测试（**233 例**；2026-12-05 封账时 177 例；T-108 新增 `test_report_builder_display.py` 11 例、T-111 新增 `test_fetch_industry_index_daily.py` 10 例；T-113 `test_daily_state_identity.py` 3 例、T-115 `test_sw_classification.py` 3 例、T-116/118 `test_rebuild_history.py` 25 例、T-120 同文件新增 4 例。2026-12-07 20:19 全量实跑 `Ran 233 tests`，OK：断言失败 0、报错 0；此前 60 例临时目录清理报错已按问题清单 L-05 改用基础解释器解决） | 改引擎必须全绿 |
 
 ## 规矩
 
@@ -86,7 +86,7 @@ python lab/verify_incr.py --prev-run data/processed/<上轮 run> \
 ```bash
 cd /i/malf-Definitive
 
-# 1. 全量测试（应 229 tests；2026-12-05 封账 177 例 → T-108/T-111 两个观察层测试文件 21 例 → T-113 走势身份 3 例、T-115 申万分类 3 例、T-116/118 重建驱动 25 例。2026-12-07 18:19 实测 Ran 229，断言失败 0；本机 60 例报错均为临时目录清理被拒删，见 L-05）
+# 1. 全量测试（应 233 tests；2026-12-05 封账 177 例 → T-108/T-111 两个观察层测试文件 21 例 → T-113 走势身份 3 例、T-115 申万分类 3 例、T-116/118 重建驱动 25 例、T-120 重建驱动新增 4 例。2026-12-07 20:19 实测 Ran 233，OK；此前 60 例临时目录清理报错已按 L-05 解决）
 python -m unittest discover -s tests
 
 # 2. 全历史重建基线（4 worker + 快照，约 85 分钟：pass1 476s + pass2 4,584s）
@@ -113,7 +113,7 @@ python lab/obs_paircheck.py \
   --extra-bars data/raw/history/bars_delta.csv
 ```
 
-**该看到什么**：第 1 步 229 tests（封账基线 `o7_v13_e1_20261205` 时 177 例；其后的差额来自 T-108 / T-111 两个观察层测试文件 21 例、T-113 走势身份 3 例、T-115 申万分类 3 例、T-116 / T-118 重建驱动 25 例）；本机跑会额外看到 60 例临时目录清理报错（WinError 5），属环境问题，断言失败应为 0；第 4 步 `11 项全 PASS`；第 5 步 `0 差异`；第 6、7 步 `VERDICT=PASS`。对不上即环境 / 数据 / 规则版本变了，须另立 run 重测，不可沿用本封账数字。
+**该看到什么**：第 1 步 233 tests（封账基线 `o7_v13_e1_20261205` 时 177 例；其后的差额来自 T-108 / T-111 两个观察层测试文件 21 例、T-113 走势身份 3 例、T-115 申万分类 3 例、T-116 / T-118 重建驱动 25 例、T-120 重建驱动新增 4 例）；此前本机额外出现的 60 例临时目录清理报错（WinError 5）已按 L-05 解决，应看到断言失败 0、报错 0；第 4 步 `11 项全 PASS`；第 5 步 `0 差异`；第 6、7 步 `VERDICT=PASS`。对不上即环境 / 数据 / 规则版本变了，须另立 run 重测，不可沿用本封账数字。
 
 ## v3.1 唯一基线引用口径
 
