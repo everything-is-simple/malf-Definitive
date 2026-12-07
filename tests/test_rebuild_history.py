@@ -62,12 +62,16 @@ class TestCheckOutput(unittest.TestCase):
     HEAD = ["sym", "name", "ind1", "big_id", "big_guard", "small_id", "small_guard"]
 
     def ok(self, **over):
-        s = dict(date=self.D, asof=self.D, fresh=5577, error_n=0, errors=[])
+        s = dict(date=self.D, asof=self.D, stocks=5924, fresh=5577, error_n=0, errors=[])
         s.update(over)
         return rh.check_output(self.HEAD, s, self.D, 5924)
 
     def test_good_output_has_no_problems(self):
         self.assertEqual(self.ok(), [])
+
+    def test_half_written_base_is_rejected(self):
+        # 2026-12-07 下午：底座被别的进程重写，读到写了一半的文件
+        self.assertTrue(any("标的数" in p for p in self.ok(stocks=5200, rows=5200)))
 
     def test_too_short_errors_are_tolerated(self):
         self.assertEqual(self.ok(error_n=3, errors=[["688845.SH", "too_short"]] * 3), [])
@@ -110,6 +114,14 @@ class TestTimeGuards(unittest.TestCase):
         self.assertIsNone(rh.parse_avoid(None))
         with self.assertRaises(SystemExit):
             rh.parse_avoid("7pm")
+
+    def test_base_must_be_quiet_and_failures_do_not_spin(self):
+        now = 10 ** 6
+        self.assertTrue(rh.base_quiet(now - 600, now))
+        self.assertFalse(rh.base_quiet(now - 599, now))            # 刚被改过：不开工
+        self.assertFalse(rh.stop_after_failures(0))
+        self.assertFalse(rh.stop_after_failures(2))
+        self.assertTrue(rh.stop_after_failures(3))
 
 
 class TestEstimate(unittest.TestCase):

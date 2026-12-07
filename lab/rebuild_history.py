@@ -17,6 +17,8 @@
   - 重建先写到暂存目录，校验通过才落位；被替换的旧文件（state / summary / diff）先备份。
   - 不写 last_run.json；排队期间不动 last_diff.json（diff 在收尾时按日期升序统一补，再还原）。
   - 不出日报：历史日报不重出（T-115 的 Q-8 / Q-9 裁决；日报的「行业指数」一节也只有最新截面）。
+  - 三道刹车（2026-12-07 下午补）：底座 K 线最近 10 分钟内被改过就不开工；标的数少于 5,800 的产物不落位；
+    连续 3 天失败就停。起因：当天 15:08–15:27 底座被别的进程重写，17 天接连读到坏文件。
 
 产出：
   data/processed/history/rebuild_progress.json                 计划、每日结果、失败记录
@@ -53,6 +55,10 @@ EST_LAST = 3                       # 用最近几次实测的最大值 × 1.25 �
 MAX_ERRORS = 30                    # 只容忍少量 too_short（新上市）
 MIN_FRESH = 1000
 MIN_ROWS = 4000
+MIN_STOCKS = 5800                  # 标的数（含退市）：底座只写了一半时会明显变少
+MAX_CONSEC_FAIL = 3                # 连续失败这么多天就停，不逐日空转（2026-12-07 下午 17 天连败的教训）
+QUIESCENT_S = 600                  # 底座 K 线最近 10 分钟内被改过就不开工：防读到写了一半的文件
+BARS = os.path.join(ROOT, 'data', 'raw', 'history', 'bars_all_history.csv')   # 每日脚本的引擎输入
 STALE_LOCK_S = 8 * 3600
 DAILY_FILES = ['state_%s.csv', 'summary_%s.json', 'diff_%s.csv', 'diff_%s.json']
 
@@ -89,6 +95,8 @@ def check_output(header, summary, date, rows):
         p.append('summary.asof = %r ≠ %s' % (summary.get('asof'), date))
     if rows < MIN_ROWS:
         p.append('行数 %d < %d' % (rows, MIN_ROWS))
+    if (summary.get('stocks') or 0) < MIN_STOCKS:
+        p.append('标的数 %s < %d（底座可能只写了一半）' % (summary.get('stocks'), MIN_STOCKS))
     if (summary.get('fresh') or 0) < MIN_FRESH:
         p.append('当日有效 %s < %d' % (summary.get('fresh'), MIN_FRESH))
     errs = summary.get('errors') or []
@@ -128,6 +136,16 @@ def hits_avoid(now, est_s, avoid):
     end = dt.datetime.combine(dt.date.today(), now) + dt.timedelta(seconds=est_s * 1.5)
     end_t = min(end.time(), dt.time(23, 59, 59))
     return end_t > avoid[0] and now < avoid[1]
+
+
+def base_quiet(mtime, now):
+    """底座 K 线是否已静默满 QUIESCENT_S 秒（没人正在写它）。"""
+    return now - mtime >= QUIESCENT_S
+
+
+def stop_after_failures(consec):
+    """连续失败这么多天就停。"""
+    return consec >= MAX_CONSEC_FAIL
 
 
 def estimate(durations):
@@ -357,6 +375,7 @@ def run(a):
     avoid = parse_avoid(a.avoid)
     budget_s = a.budget_minutes * 60
     failed_now = 0
+    consec_fail = 0
     with _Lock():
         t0 = time.time()
         for d in days:
@@ -374,9 +393,20 @@ def run(a):
             if hits_avoid(dt.datetime.now().time(), est, avoid):
                 print('再做一天会撞上避开时段 %s，停在这里；下次接着从 %s 做' % (a.avoid, d))
                 break
+            if os.path.exists(BARS) and not base_quiet(os.path.getmtime(BARS), time.time()):
+                print('底座 %s 最近 %d 分钟内被改过，可能正在被重写；停在这里，下次接着从 %s 做'
+                      % (_rel(BARS), QUIESCENT_S // 60, d))
+                break
             if not build_one(prog, d):
                 failed_now += 1
+                consec_fail += 1
+            else:
+                consec_fail = 0
             save_progress(prog)
+            if stop_after_failures(consec_fail):
+                print('连续 %d 天失败，不再往下空转；先看 %s 里的日志，排除原因后再续跑（下次从 %s 做）'
+                      % (consec_fail, _rel(LOGS), days[days.index(d) + 1] if days.index(d) + 1 < len(days) else '（已是最后一天）'))
+                break
         save_progress(prog)
         if _settled(prog) and not all(d in prog['finalized'] for d in prog['done']):
             finalize(prog)
