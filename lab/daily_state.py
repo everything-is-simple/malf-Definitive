@@ -118,6 +118,20 @@ def fmt(d):
     return '%04d-%02d-%02d' % (d // 10000, (d // 100) % 100, d % 100)
 
 
+def identity_fields(sym, bars, small, big):
+    """L-01：活着的两层走势身份与守护价；价格为后复权元，无活着走势则为空。"""
+    out = dict(big_id='', big_birth_date='', big_since_date='', big_guard='',
+               small_id='', small_guard='')
+    if big is not None:
+        birth = bars[big['b']][0]
+        out.update(big_id='%s:big:%s' % (sym, birth), big_birth_date=birth,
+                   big_since_date=bars[big['since']][0], big_guard=big['guard'] / 100)
+    if small is not None:
+        birth = bars[small['b']][0]
+        out.update(small_id='%s:small:%s' % (sym, birth), small_guard=small['guard'] / 100)
+    return out
+
+
 def base_seam():
     """底座每只股票的末根（date, raw close 不在底座里，故只记日期）。"""
     seam = {}
@@ -368,7 +382,10 @@ def main():
                 dead_big.append(w)
             last = len(bars) - 1
             sn, bn = snaps_s[last], snaps_b[last]
+            small_alive = (SW[-1] if sn is not None and SW and SW[-1].get('d') is None else None)
+            big_alive = alive if bn is not None else None
             state[s] = dict(date=bars[last][0], small=sn, big=bn, bars=last + 1,
+                            small_wave=small_alive, big_wave=big_alive,
                             rel=None if (sn is None or bn is None) else layer_relation(sn, bn))
         except Exception as e:                    # 单只失败不拖垮整批
             errors.append([s, '%s: %s' % (type(e).__name__, e)])
@@ -409,6 +426,7 @@ def main():
                        big_pct_cnt=pct(pool_b[bn['dir']][0], bn['n']),
                        big_pct_span=pct(pool_b[bn['dir']][1], bn['no_new_span']),
                        big_gap_bars=bn.get('gap_bars'))
+        rec.update(identity_fields(s, rows[s], st['small_wave'], st['big_wave']))
         rec.update(rel='' if rel is None else rel['rel'],
                    stale=0 if st['date'] == last_date else 1,
                    small_below_big_high='' if rel is None or rel['small_below_big_high'] is None
