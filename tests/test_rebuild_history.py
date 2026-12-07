@@ -1,0 +1,123 @@
+# -*- coding: utf-8 -*-
+"""lab/rebuild_history.py 的纯函数部分：计划窗口、某日是否需要重建、产物校验、时间预算。
+
+工程测试（不进规则、不进引擎）。登记：TASK-LOG.md T-116。
+"""
+import datetime as dt
+import sys
+import unittest
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "lab"))
+
+import rebuild_history as rh  # noqa: E402
+
+
+class TestPlanDays(unittest.TestCase):
+    def test_window_is_last_n_trading_days_ending_at_end_desc(self):
+        cal = [20260901, 20260902, 20260903, 20260904, 20261203, 20261204, 20261207]
+        self.assertEqual(rh.plan_days(cal, "2026-12-04", 3),
+                         ["2026-12-04", "2026-12-03", "2026-09-04"])
+
+    def test_days_after_end_are_excluded(self):
+        cal = [20261203, 20261204, 20261207, 20261208]
+        self.assertEqual(rh.plan_days(cal, "2026-12-04", 10), ["2026-12-04", "2026-12-03"])
+
+    def test_end_not_a_trading_day_uses_the_day_before(self):
+        cal = [20261203, 20261204]
+        self.assertEqual(rh.plan_days(cal, "2026-12-06", 5), ["2026-12-04", "2026-12-03"])
+
+    def test_too_few_days_is_an_error(self):
+        with self.assertRaises(SystemExit):
+            rh.plan_days([20261204], "2026-12-04", 60)
+
+
+class TestClassify(unittest.TestCase):
+    D = "2026-12-04"
+
+    def test_missing(self):
+        self.assertEqual(rh.classify(False, False, None, self.D), "missing")
+
+    def test_as_run_old_format_is_replaced(self):
+        # 现有 6 天：当日实跑、无 asof、27 列
+        self.assertEqual(rh.classify(True, False, None, self.D), "replace")
+
+    def test_rebuilt_old_format_is_replaced(self):
+        # T-110 重建的 12-02 / 12-03：有 asof 但仍是 27 列
+        self.assertEqual(rh.classify(True, False, self.D, self.D), "replace")
+
+    def test_rebuilt_new_format_is_done(self):
+        self.assertEqual(rh.classify(True, True, self.D, self.D), "done")
+
+    def test_as_run_new_format_is_left_alone(self):
+        # 今晚起的当日实跑：33 列、无 asof —— 不拿重建覆盖实跑
+        self.assertEqual(rh.classify(True, True, None, self.D), "as_run_current")
+
+    def test_new_format_with_wrong_asof_is_replaced(self):
+        self.assertEqual(rh.classify(True, True, "2026-12-03", self.D), "replace")
+
+
+class TestCheckOutput(unittest.TestCase):
+    D = "2026-12-04"
+    HEAD = ["sym", "name", "ind1", "big_id", "big_guard", "small_id", "small_guard"]
+
+    def ok(self, **over):
+        s = dict(date=self.D, asof=self.D, fresh=5577, error_n=0, errors=[])
+        s.update(over)
+        return rh.check_output(self.HEAD, s, self.D, 5924)
+
+    def test_good_output_has_no_problems(self):
+        self.assertEqual(self.ok(), [])
+
+    def test_too_short_errors_are_tolerated(self):
+        self.assertEqual(self.ok(error_n=3, errors=[["688845.SH", "too_short"]] * 3), [])
+
+    def test_other_errors_and_many_errors_are_rejected(self):
+        self.assertTrue(self.ok(error_n=1, errors=[["000001.SZ", "ValueError: x"]]))
+        self.assertTrue(self.ok(error_n=31, errors=[["x", "too_short"]] * 31))
+
+    def test_missing_identity_column(self):
+        self.assertTrue(rh.check_output(["sym", "name"], dict(date=self.D, asof=self.D, fresh=5577,
+                                                             error_n=0, errors=[]), self.D, 5924))
+
+    def test_wrong_day(self):
+        s = dict(date="2026-12-03", asof=self.D, fresh=5577, error_n=0, errors=[])
+        self.assertTrue(any("末根" in p for p in rh.check_output(self.HEAD, s, self.D, 5923)))
+        self.assertTrue(self.ok(asof="2026-12-03"))
+
+    def test_too_few_rows_or_fresh(self):
+        self.assertTrue(self.ok(fresh=900))
+        self.assertTrue(self.ok(rows=500) if False else rh.check_output(
+            self.HEAD, dict(date=self.D, asof=self.D, fresh=5577, error_n=0, errors=[]), self.D, 500))
+
+
+class TestTimeGuards(unittest.TestCase):
+    def test_budget(self):
+        self.assertTrue(rh.fits(0, 900, 240 * 60))
+        self.assertTrue(rh.fits(236 * 60, 240, 240 * 60))
+        self.assertFalse(rh.fits(236 * 60, 900, 240 * 60))
+        self.assertTrue(rh.fits(10 * 3600, 900, 0))            # 0 = 不限
+
+    def test_avoid_window(self):
+        av = rh.parse_avoid("19:00-21:30")
+        t = lambda h, m: dt.time(h, m)
+        self.assertFalse(rh.hits_avoid(t(14, 0), 15 * 60, av))
+        self.assertFalse(rh.hits_avoid(t(18, 20), 15 * 60, av))     # 18:20 + 22.5 分 = 18:42，仍在窗口前
+        self.assertTrue(rh.hits_avoid(t(18, 45), 15 * 60, av))      # 预计 19:07 结束，撞上 19:00
+        self.assertTrue(rh.hits_avoid(t(20, 0), 15 * 60, av))
+        self.assertTrue(rh.hits_avoid(t(21, 20), 15 * 60, av))
+        self.assertFalse(rh.hits_avoid(t(21, 31), 15 * 60, av))
+        self.assertIsNone(rh.parse_avoid(None))
+        with self.assertRaises(SystemExit):
+            rh.parse_avoid("7pm")
+
+
+class TestEstimate(unittest.TestCase):
+    def test_first_guess_then_worst_recent(self):
+        self.assertEqual(rh.estimate([]), 1200)
+        self.assertEqual(rh.estimate([750, 1000]), 1250)           # 1000 × 1.25
+        self.assertEqual(rh.estimate([600, 900, 750]), 1125)
+
+
+if __name__ == "__main__":
+    unittest.main()
