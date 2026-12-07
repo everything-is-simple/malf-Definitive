@@ -159,5 +159,43 @@ class TestParallel(unittest.TestCase):
         self.assertTrue(rh.WORKERS_DEFAULT >= 1)
 
 
+class TestAccounting(unittest.TestCase):
+    """2026-12-07 晚修：已建成的日期被同时记进 done 和 skipped，进度打出 82 / 60。
+
+    两个账本各记一天会让分子翻倍，且「待做」被少算。约定：
+      done     = 有当日产物且已是新格式（本驱动建成或此前就存在）；
+      skipped  = 不需要重建的外部产物（当日实跑保留）。
+    同一天只能在一个账本里。
+    """
+
+    def _prog(self, done, skipped, failed=None):
+        days = ["2026-09-04", "2026-09-07", "2026-09-08", "2026-09-09"]
+        return dict(plan=dict(days=days), done={d: {} for d in done},
+                    skipped={d: "done" for d in skipped}, failed=failed or {})
+
+    def test_progress_never_exceeds_plan_size(self):
+        # 旧账形态：2 天建成、其中 1 天在 skipped 里也留了一份，进度应是 2 / 4
+        prog = self._prog(["2026-09-04", "2026-09-07"], ["2026-09-07"])
+        self.assertIn("进度 2 / 4", rh._summary_line(prog))
+
+    def test_mark_settled_puts_built_day_in_done_only(self):
+        prog = self._prog([], [])
+        rh.mark_settled(prog, "2026-09-04", "done")
+        self.assertIn("2026-09-04", prog["done"])
+        self.assertNotIn("2026-09-04", prog["skipped"])
+
+    def test_mark_settled_clears_stale_skipped_entry(self):
+        # 旧进度文件里同一天两本账都有，重新记账时应把 skipped 那份擦掉
+        prog = self._prog(["2026-09-04"], ["2026-09-04"])
+        rh.mark_settled(prog, "2026-09-04", "done")
+        self.assertNotIn("2026-09-04", prog["skipped"])
+
+    def test_mark_settled_keeps_live_run_in_skipped(self):
+        prog = self._prog([], [])
+        rh.mark_settled(prog, "2026-09-07", "as_run_current")
+        self.assertIn("2026-09-07", prog["skipped"])
+        self.assertNotIn("2026-09-07", prog["done"])
+
+
 if __name__ == "__main__":
     unittest.main()

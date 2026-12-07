@@ -376,12 +376,31 @@ def _settled(prog):
     return all(d in prog['done'] or d in prog['skipped'] for d in prog['plan']['days'])
 
 
+def mark_settled(prog, d, st):
+    """把一个不需要重建的日期记进账本。
+
+    两个账本各记一天会让进度分子翻倍（2026-12-07 实测打出 82 / 60），且「待做」被少算，
+    所以约定同一天只在一个账本里：
+      done    —— 有当日产物且已是新格式（本驱动建成，或此前就存在）
+      skipped —— 不需要重建的外部产物（当日实跑保留）
+    """
+    if st == 'done':
+        prog['done'].setdefault(d, dict(at='（此前已完成）', elapsed_s=None))
+        prog['skipped'].pop(d, None)          # 擦掉旧进度文件里同日两本账的那一份
+    else:
+        prog['skipped'][d] = st
+
+
 def _summary_line(prog):
     days = prog['plan']['days']
-    return '进度 %d / %d（重建完成 %d，当日实跑保留 %d，失败 %d，待做 %d）' % (
-        len(prog['done']) + len(prog['skipped']), len(days), len(prog['done']), len(prog['skipped']),
+    done = set(prog['done'])
+    # 本驱动建成的才有耗时；at=「（此前已完成）」的是文件本来就在，算保留不算建成
+    built = {d for d in done if (prog['done'][d] or {}).get('elapsed_s') is not None}
+    kept = (done - built) | {d for d in prog['skipped'] if d not in done}
+    return '进度 %d / %d（本驱动建成 %d，保留原产物 %d，失败 %d，待做 %d）' % (
+        len(done | set(prog['skipped'])), len(days), len(built), len(kept),
         sum(1 for d in days if d in prog['failed']),
-        sum(1 for d in days if d not in prog['done'] and d not in prog['skipped']))
+        sum(1 for d in days if d not in done and d not in prog['skipped']))
 
 
 def run(a):
@@ -414,10 +433,8 @@ def run(a):
             while queue and len(in_flight) < workers and stop_reason is None:
                 d = queue[0]
                 st, _ = day_status(d)
-                if st == 'done':
-                    prog['done'].setdefault(d, dict(at='（此前已完成）', elapsed_s=None))
                 if st in ('done', 'as_run_current'):
-                    prog['skipped'][d] = st
+                    mark_settled(prog, d, st)
                     queue.pop(0)
                     continue
                 built = [v.get('elapsed_s') for v in prog['done'].values() if v.get('elapsed_s')]
