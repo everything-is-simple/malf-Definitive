@@ -12,7 +12,7 @@ import zipfile
 import xml.etree.ElementTree as ET
 
 ROOT = r'I:\malf-Definitive'
-XLSX = r'I:\trading-reference\申万行业分类\最新个股申万行业分类(完整版-截至7月末).xlsx'
+XLSX = r'I:\trading-reference\申万行业分类\申万行业分类2021-当前分类-由官网两份xls生成-截至20261204.xlsx'
 ENGINE = os.path.join(ROOT, 'data', 'processed', '_diag_history', 'percentile_first.json')
 OUT = os.path.join(ROOT, 'data', 'processed', 'history', 'industry_snapshot.json')
 NS = '{http://schemas.openxmlformats.org/spreadsheetml/2006/main}'

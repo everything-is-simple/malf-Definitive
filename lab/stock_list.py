@@ -25,7 +25,7 @@ from malf.core import small_run, small_waves, big_run, big_snaps, big_final_span
 from malf.percentile import ExpandingPool, pct
 
 BARS = os.path.join(ROOT, 'data', 'raw', 'history', 'bars_all_history.csv')
-XLSX = r'I:\trading-reference\申万行业分类\最新个股申万行业分类(完整版-截至7月末).xlsx'
+XLSX = r'I:\trading-reference\申万行业分类\申万行业分类2021-当前分类-由官网两份xls生成-截至20261204.xlsx'
 OUT = os.path.join(ROOT, 'data', 'processed', 'history', 'stock_list')
 csv.field_size_limit(1 << 20)
 

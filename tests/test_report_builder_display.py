@@ -63,7 +63,7 @@ class MetaDisclosureTests(unittest.TestCase):
         self.assertIn("**元数据覆盖**：4/8 只（50.0%）", head)
         self.assertIn("4 只（50.0%）名称为空", head)
         self.assertIn("北交所 1 + 深市 2 + 沪市 1", head)
-        self.assertIn("最新个股申万行业分类(完整版-截至7月末).xlsx", head)
+        self.assertIn("申万行业分类2021-当前分类-由官网两份xls生成-截至20261204.xlsx", head)
         self.assertIn("**代码格式**", head)
         self.assertIn("沪市带 `.SH`、北交所带 `.BJ`、深市为 6 位裸码（不带 `.SZ`）", head)
 

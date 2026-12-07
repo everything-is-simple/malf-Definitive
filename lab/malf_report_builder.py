@@ -284,7 +284,8 @@ def _header_note(text: str) -> str:
 
 
 # 申万分类快照文件名（名称 / 行业由 lab/daily_state.py 查这张表写入 state_*.csv）
-CLS_SOURCE = "最新个股申万行业分类(完整版-截至7月末).xlsx"
+# 2026-12-07 换表（T-115）：由官网两份 xls 生成，生成脚本 lab/build_sw_classification.py
+CLS_SOURCE = "申万行业分类2021-当前分类-由官网两份xls生成-截至20261204.xlsx"
 
 
 def _meta_stats(rows: list) -> dict:
