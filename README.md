@@ -29,7 +29,7 @@ flowchart LR
 | `data/processed/` | 脚本产物，一次实跑一个文件夹 | 不手改，删了能重跑 |
 | `lab/` | 实验脚本；`figs/` 是看图用的未编号图；`legacy/` 是旧稿 | 一个脚本只做一件事，只用 Python 标准库 |
 | `malf/` | 权威实现（2026-11-26 定义层签完后建）：`core.py` 引擎、`percentile.py` 分位、`service.py`（O7 Service scalar schema **v1.3**，**61 键**，`wave-position-v1.3` / `malf-service-v1.3`；v1.2 新增 P32 `prior_dir` / P33 `beyond_frame` / P34 `box_type` 三个派生读数；v1.3 P34 升乙口径并新增 `consolidation_birth_bar`）、`snapshot.py`（快照序列化与续算入口）；`python -m malf` 全样本首跑并自核对。2026-11-27 起倒算继承的读数按时点算（P28）；同日起两层按同一根对齐（P30）：快照带守护序列与三态，另报两层关系 | 封账后只读 |
-| `tests/` | 测试：引擎 golden、分位契约、P28 倒算继承、P28 截断重放、P30 两层三态与关系、P20 盘整边界、Service 61 键覆盖与校验器、R8 歧义口径、断点续传、v1.2 三派生字段、v1.3 闪破判定与回归、快照/续算/增量/边界闸相关测试（**177 例**） | 改引擎必须全绿 |
+| `tests/` | 测试：引擎 golden、分位契约、P28 倒算继承、P28 截断重放、P30 两层三态与关系、P20 盘整边界、Service 61 键覆盖与校验器、R8 歧义口径、断点续传、v1.2 三派生字段、v1.3 闪破判定与回归、快照/续算/增量/边界闸相关测试（**198 例**；2026-12-05 封账时 177 例，T-108 新增 `test_report_builder_display.py` 11 例、T-111 新增 `test_fetch_industry_index_daily.py` 10 例） | 改引擎必须全绿 |
 
 ## 规矩
 
@@ -86,7 +86,7 @@ python lab/verify_incr.py --prev-run data/processed/<上轮 run> \
 ```bash
 cd /i/malf-Definitive
 
-# 1. 全量测试（应 177 tests OK；系统 3.13.14 与 .venv 3.10.16 均已实测）
+# 1. 全量测试（应 198 tests OK；2026-12-05 封账时 177 例；其后 T-108 / T-111 新增两个观察层测试文件共 21 例；.venv 3.10.16 实测 198 OK，见 TASK-LOG T-111）
 python -m unittest discover -s tests
 
 # 2. 全历史重建基线（4 worker + 快照，约 85 分钟：pass1 476s + pass2 4,584s）
@@ -113,7 +113,7 @@ python lab/obs_paircheck.py \
   --extra-bars data/raw/history/bars_delta.csv
 ```
 
-**该看到什么**：第 1 步 177 tests OK；第 4 步 `11 项全 PASS`；第 5 步 `0 差异`；第 6、7 步 `VERDICT=PASS`。对不上即环境 / 数据 / 规则版本变了，须另立 run 重测，不可沿用本封账数字。
+**该看到什么**：第 1 步 198 tests OK（封账基线 `o7_v13_e1_20261205` 时的测试集为 177 例；两者差异来自 T-108 / T-111 新增的两个观察层测试文件（日报展示层 11 例、行业指数日更 10 例））；第 4 步 `11 项全 PASS`；第 5 步 `0 差异`；第 6、7 步 `VERDICT=PASS`。对不上即环境 / 数据 / 规则版本变了，须另立 run 重测，不可沿用本封账数字。
 
 ## v3.1 唯一基线引用口径
 
