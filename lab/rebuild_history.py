@@ -14,6 +14,8 @@
 规则：
   - 窗口：截至计划日（首次建计划时产线里最新的「当日实跑」日）的最近 N 个交易日，从最近的日期往前做。
   - 某日要不要重建：缺文件，或仍是旧格式（没有 big_id 列）→ 重建；当日实跑且已是新格式 → 不动。
+  - 并行（--workers，默认 3，2026-12-07 用户裁决）：同一天数级别的引擎各自单进程，互不共享暂存；
+    进度文件有锁，先完成先落位。
   - 重建先写到暂存目录，校验通过才落位；被替换的旧文件（state / summary / diff）先备份。
   - 不写 last_run.json；排队期间不动 last_diff.json（diff 在收尾时按日期升序统一补，再还原）。
   - 不出日报：历史日报不重出（T-115 的 Q-8 / Q-9 裁决；日报的「行业指数」一节也只有最新截面）。
@@ -35,6 +37,7 @@ import shutil
 import struct
 import subprocess
 import sys
+import threading
 import time
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -58,6 +61,7 @@ MIN_ROWS = 4000
 MIN_STOCKS = 5800                  # 标的数（含退市）：底座只写了一半时会明显变少
 MAX_CONSEC_FAIL = 3                # 连续失败这么多天就停，不逐日空转（2026-12-07 下午 17 天连败的教训）
 QUIESCENT_S = 600                  # 底座 K 线最近 10 分钟内被改过就不开工：防读到写了一半的文件
+WORKERS_DEFAULT = 3                # 并行天数（用户 2026-12-07 裁决：3 并行；1 = 逐日串行）
 BARS = os.path.join(ROOT, 'data', 'raw', 'history', 'bars_all_history.csv')   # 每日脚本的引擎输入
 STALE_LOCK_S = 8 * 3600
 DAILY_FILES = ['state_%s.csv', 'summary_%s.json', 'diff_%s.csv', 'diff_%s.json']
@@ -111,6 +115,18 @@ def check_output(header, summary, date, rows):
 def fits(elapsed_s, est_s, budget_s):
     """预算内还放得下一天吗；budget_s ≤ 0 表示不限。"""
     return budget_s <= 0 or elapsed_s + est_s <= budget_s
+
+
+def fits_parallel(elapsed_s, est_s, in_flight, budget_s):
+    """并行下再发一天，预算够不够：已耗 + 在跑各一天的预计 + 新一天。budget_s ≤ 0 不限。"""
+    if budget_s <= 0:
+        return True
+    return elapsed_s + est_s * (in_flight + 1) <= budget_s
+
+
+def stage_dir(d):
+    """某天的暂存目录：按天隔离，并行时互不覆盖。"""
+    return os.path.join(STAGE, d)
 
 
 def parse_avoid(text):
@@ -259,21 +275,25 @@ def backup_existing(d, prog):
     return done
 
 
+PROG_LOCK = threading.Lock()       # 并行时保护 prog 的读写与落盘
+
+
 def build_one(prog, d):
-    """重建一天：暂存 → 校验 → 备份旧文件 → 落位。成功返回 True。"""
-    if os.path.isdir(STAGE):
-        shutil.rmtree(STAGE)
-    os.makedirs(STAGE)
+    """重建一天：暂存 → 校验 → 备份旧文件 → 落位。成功返回 True。可在线程里并发调用。"""
+    stage = stage_dir(d)
+    if os.path.isdir(stage):
+        shutil.rmtree(stage)
+    os.makedirs(stage)
     os.makedirs(LOGS, exist_ok=True)
     log = os.path.join(LOGS, 'rebuild_%s.log' % d)
     t = time.time()
     with open(log, 'w', encoding='utf-8') as fh:
         rc = subprocess.call([sys.executable, os.path.join(ROOT, 'lab', 'daily_state.py'),
-                              '--asof', d, '--out-dir', STAGE],
+                              '--asof', d, '--out-dir', stage],
                              stdout=fh, stderr=subprocess.STDOUT, cwd=ROOT)
     entry = dict(at=_now(), elapsed_s=round(time.time() - t, 1), rc=rc, log=_rel(log))
     problems = ['退出码 %d' % rc] if rc else []
-    sp, jp = os.path.join(STAGE, 'state_%s.csv' % d), os.path.join(STAGE, 'summary_%s.json' % d)
+    sp, jp = os.path.join(stage, 'state_%s.csv' % d), os.path.join(stage, 'summary_%s.json' % d)
     summary, sha = None, None
     if not problems:
         if not (os.path.exists(sp) and os.path.exists(jp)):
@@ -288,15 +308,19 @@ def build_one(prog, d):
             if not problems:
                 sha = _sha256(sp)
     if problems:
-        prog['failed'][d] = dict(entry, problems=problems)
+        with PROG_LOCK:
+            prog['failed'][d] = dict(entry, problems=problems)
+            save_progress(prog)
         print('  ✗ %s：%s（%.0f 秒，日志 %s）' % (d, '；'.join(problems), entry['elapsed_s'], entry['log']), flush=True)
         return False
     replaced = backup_existing(d, prog)
     os.replace(sp, _state(d))
     os.replace(jp, _summary(d))
-    prog['done'][d] = dict(entry, stocks=summary.get('stocks'), fresh=summary.get('fresh'),
-                           errors=summary.get('error_n'), sha256=sha, replaced=replaced)
-    prog['failed'].pop(d, None)
+    with PROG_LOCK:
+        prog['done'][d] = dict(entry, stocks=summary.get('stocks'), fresh=summary.get('fresh'),
+                               errors=summary.get('error_n'), sha256=sha, replaced=replaced)
+        prog['failed'].pop(d, None)
+        save_progress(prog)
     print('  ✓ %s：%s 只，当日有效 %s，错误 %s，%.0f 秒%s' % (
         d, summary.get('stocks'), summary.get('fresh'), summary.get('error_n'), entry['elapsed_s'],
         '；替换了旧文件并备份' if replaced else ''), flush=True)
@@ -374,39 +398,67 @@ def run(a):
     days = prog['plan']['days']
     avoid = parse_avoid(a.avoid)
     budget_s = a.budget_minutes * 60
+    workers = max(1, getattr(a, 'workers', WORKERS_DEFAULT))
     failed_now = 0
     consec_fail = 0
     with _Lock():
         t0 = time.time()
-        for d in days:
-            st, _ = day_status(d)
-            if st == 'done':
-                prog['done'].setdefault(d, dict(at='（此前已完成）', elapsed_s=None))
-            if st in ('done', 'as_run_current'):
-                prog['skipped'][d] = st
-                continue
-            built = [v.get('elapsed_s') for v in prog['done'].values() if v.get('elapsed_s')]
-            est = estimate(built)
-            if not fits(time.time() - t0, est, budget_s):
-                print('预算用完，停在这里；下次接着从 %s 做' % d)
-                break
-            if hits_avoid(dt.datetime.now().time(), est, avoid):
-                print('再做一天会撞上避开时段 %s，停在这里；下次接着从 %s 做' % (a.avoid, d))
-                break
-            if os.path.exists(BARS) and not base_quiet(os.path.getmtime(BARS), time.time()):
-                print('底座 %s 最近 %d 分钟内被改过，可能正在被重写；停在这里，下次接着从 %s 做'
-                      % (_rel(BARS), QUIESCENT_S // 60, d))
-                break
-            if not build_one(prog, d):
-                failed_now += 1
-                consec_fail += 1
-            else:
-                consec_fail = 0
-            save_progress(prog)
-            if stop_after_failures(consec_fail):
-                print('连续 %d 天失败，不再往下空转；先看 %s 里的日志，排除原因后再续跑（下次从 %s 做）'
-                      % (consec_fail, _rel(LOGS), days[days.index(d) + 1] if days.index(d) + 1 < len(days) else '（已是最后一天）'))
-                break
+        queue = list(days)
+        in_flight = {}
+        stop_reason = None
+        from concurrent.futures import ThreadPoolExecutor, wait, FIRST_COMPLETED
+
+        def try_dispatch():
+            """把待做日期发进线程池，直到并行占满或撞上刹车。"""
+            nonlocal stop_reason
+            while queue and len(in_flight) < workers and stop_reason is None:
+                d = queue[0]
+                st, _ = day_status(d)
+                if st == 'done':
+                    prog['done'].setdefault(d, dict(at='（此前已完成）', elapsed_s=None))
+                if st in ('done', 'as_run_current'):
+                    prog['skipped'][d] = st
+                    queue.pop(0)
+                    continue
+                built = [v.get('elapsed_s') for v in prog['done'].values() if v.get('elapsed_s')]
+                est = estimate(built)
+                if not fits_parallel(time.time() - t0, est, len(in_flight), budget_s):
+                    print('预算用完，停在这里；下次接着从 %s 做' % d)
+                    stop_reason = 'budget'
+                    return
+                if hits_avoid(dt.datetime.now().time(), est, avoid):
+                    print('再做一天会撞上避开时段 %s，停在这里；下次接着从 %s 做' % (a.avoid, d))
+                    stop_reason = 'avoid'
+                    return
+                if os.path.exists(BARS) and not base_quiet(os.path.getmtime(BARS), time.time()):
+                    print('底座 %s 最近 %d 分钟内被改过，可能正在被重写；停在这里，下次接着从 %s 做'
+                          % (_rel(BARS), QUIESCENT_S // 60, d))
+                    stop_reason = 'bars'
+                    return
+                queue.pop(0)
+                fut = pool.submit(build_one, prog, d)
+                in_flight[fut] = d
+                print('  → 开工 %s（在跑 %d 天）' % (d, len(in_flight)), flush=True)
+
+        if workers > 1:
+            print('并行 %d 天' % workers, flush=True)
+        with ThreadPoolExecutor(max_workers=workers) as pool:
+            try_dispatch()
+            while in_flight:
+                done_set, _ = wait(set(in_flight), return_when=FIRST_COMPLETED)
+                for fut in done_set:
+                    d = in_flight.pop(fut)
+                    ok = fut.result()
+                    if ok:
+                        consec_fail = 0
+                    else:
+                        failed_now += 1
+                        consec_fail += 1
+                        if stop_after_failures(consec_fail):
+                            print('连续 %d 天失败，不再往下空转；先看 %s 里的日志，排除原因后再续跑'
+                                  % (consec_fail, _rel(LOGS)))
+                            stop_reason = 'consec_fail'
+                try_dispatch()
         save_progress(prog)
         if _settled(prog) and not all(d in prog['finalized'] for d in prog['done']):
             finalize(prog)
@@ -442,6 +494,8 @@ def main():
     ap.add_argument('--end', default=None, help='窗口截止日 YYYY-MM-DD（缺省：产线最新的当日实跑日；只在新建计划时生效）')
     ap.add_argument('--budget-minutes', type=float, default=0, help='本次最多跑多久（0 = 不限）')
     ap.add_argument('--avoid', default=None, help='避开时段 HH:MM-HH:MM：快撞上就停（给每晚定时任务让路）')
+    ap.add_argument('--workers', type=int, default=WORKERS_DEFAULT,
+                    help='并行天数（默认 %d；1 = 逐日串行）' % WORKERS_DEFAULT)
     ap.add_argument('--plan-only', action='store_true', help='只列计划，不跑、不写文件')
     ap.add_argument('--verbose', action='store_true', help='--plan-only 时逐日列出')
     ap.add_argument('--finalize', action='store_true', help='只补 diff（需要全部日期已完成）')

@@ -4,6 +4,7 @@
 工程测试（不进规则、不进引擎）。登记：TASK-LOG.md T-116。
 """
 import datetime as dt
+import os
 import sys
 import unittest
 from pathlib import Path
@@ -21,11 +22,11 @@ class TestPlanDays(unittest.TestCase):
 
     def test_days_after_end_are_excluded(self):
         cal = [20261203, 20261204, 20261207, 20261208]
-        self.assertEqual(rh.plan_days(cal, "2026-12-04", 10), ["2026-12-04", "2026-12-03"])
+        self.assertEqual(rh.plan_days(cal, "2026-12-04", 2), ["2026-12-04", "2026-12-03"])
 
     def test_end_not_a_trading_day_uses_the_day_before(self):
         cal = [20261203, 20261204]
-        self.assertEqual(rh.plan_days(cal, "2026-12-06", 5), ["2026-12-04", "2026-12-03"])
+        self.assertEqual(rh.plan_days(cal, "2026-12-06", 2), ["2026-12-04", "2026-12-03"])
 
     def test_too_few_days_is_an_error(self):
         with self.assertRaises(SystemExit):
@@ -129,6 +130,33 @@ class TestEstimate(unittest.TestCase):
         self.assertEqual(rh.estimate([]), 1200)
         self.assertEqual(rh.estimate([750, 1000]), 1250)           # 1000 × 1.25
         self.assertEqual(rh.estimate([600, 900, 750]), 1125)
+
+
+class TestParallel(unittest.TestCase):
+    """2026-12-07 傍晚加 3 并行（用户裁决）：预算按在跑天数计、暂存目录按天隔离。"""
+
+    def test_fits_parallel_counts_in_flight_days(self):
+        # 已耗 600 s，在跑 2 天各预计 600 s，再发一天 600 s，预算 2400 s 正好用满
+        self.assertTrue(rh.fits_parallel(600, 600, 2, 2400))
+        self.assertFalse(rh.fits_parallel(700, 600, 2, 2400))
+        self.assertTrue(rh.fits_parallel(600, 600, 0, 1800))
+
+    def test_no_budget_always_fits(self):
+        self.assertTrue(rh.fits_parallel(10 ** 7, 600, 5, 0))
+
+    def test_stage_dir_is_isolated_per_day(self):
+        a, b = rh.stage_dir("2026-11-20"), rh.stage_dir("2026-11-19")
+        self.assertNotEqual(a, b)
+        self.assertTrue(a.replace("/", os.sep).endswith(
+            os.path.join("rebuild_stage", "2026-11-20")))
+        self.assertTrue(b.replace("/", os.sep).endswith(
+            os.path.join("rebuild_stage", "2026-11-19")))
+
+    def test_default_workers_is_three(self):
+        import argparse
+        # 驱动的 --workers 缺省 3（用户 2026-12-07 裁决），1 退回串行
+        self.assertEqual(rh.WORKERS_DEFAULT, 3)
+        self.assertTrue(rh.WORKERS_DEFAULT >= 1)
 
 
 if __name__ == "__main__":
