@@ -55,7 +55,9 @@ PLAN_FORMAT = 'identity-v1'        # 产物格式标记：state 含 big_id 等�
 IDENTITY_COL = 'big_id'
 FIRST_EST_S = 1200                 # 没有实测前的单日耗时估计
 EST_LAST = 3                       # 用最近几次实测的最大值 × 1.25 估计下一次
-MAX_ERRORS = 30                    # 只容忍少量 too_short（新上市）
+MAX_ERRORS = 40                    # 只容忍 too_short（新上市）；非 too_short 的错误另有一律判失败的检查。
+                                  # too_short 数随日期回看而增加（60 日窗口实测：越早的日期越多，15 → 33），
+                                  # 2026-12-08 由 30 调为 40：09-07 / 09-04 两天只因 32 / 33 > 30 被判失败（T-127）
 MIN_FRESH = 1000
 MIN_ROWS = 4000
 MIN_STOCKS = 5800                  # 标的数（含退市）：底座只写了一半时会明显变少
