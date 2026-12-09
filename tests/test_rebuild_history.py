@@ -79,7 +79,8 @@ class TestCheckOutput(unittest.TestCase):
 
     def test_other_errors_and_many_errors_are_rejected(self):
         self.assertTrue(self.ok(error_n=1, errors=[["000001.SZ", "ValueError: x"]]))
-        self.assertTrue(self.ok(error_n=31, errors=[["x", "too_short"]] * 31))
+        rejected = rh.MAX_ERRORS + 1
+        self.assertTrue(self.ok(error_n=rejected, errors=[["x", "too_short"]] * rejected))
 
     def test_missing_identity_column(self):
         self.assertTrue(rh.check_output(["sym", "name"], dict(date=self.D, asof=self.D, fresh=5577,
