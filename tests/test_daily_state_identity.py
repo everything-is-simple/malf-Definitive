@@ -15,6 +15,7 @@ sys.path.insert(0, os.path.join(ROOT, "lab"))
 
 import daily_state as daily  # noqa: E402
 from malf.core import _px, big_run, big_snaps, small_run, small_waves  # noqa: E402
+from malf.service import build_wave_positions  # noqa: E402
 
 
 def _walk(n=600):
@@ -79,7 +80,7 @@ class DailyIdentityTests(unittest.TestCase):
         self.assertGreater(len(segments), 1)  # 样本内确实换过走势
         self.assertTrue(any(len(seg) >= 3 for seg in segments))  # 同一段连续至少三根时身份不变
 
-    def test_daily_csv_contains_six_columns_without_touching_production(self):
+    def test_daily_csv_contains_system_state_without_touching_production(self):
         bars = _walk()
         with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as td, \
              mock.patch.object(daily, "load_bars", return_value=({"000001": bars}, ["000001"])), \
@@ -93,7 +94,8 @@ class DailyIdentityTests(unittest.TestCase):
                 reader = csv.DictReader(fh)
                 row = next(reader)
                 fields = reader.fieldnames
-            self.assertEqual(len(fields), 33)  # 现行 27 列 + L-01 新增 6 列
+            self.assertEqual(len(fields), 34)  # 原 33 列 + system_state
+            self.assertIn("system_state", fields)
             for key in ("big_id", "big_birth_date", "big_since_date", "big_guard", "small_id", "small_guard"):
                 self.assertIn(key, fields)
             for key in ("big_id", "big_birth_date", "big_since_date", "big_guard"):
@@ -108,12 +110,58 @@ class DailyIdentityTests(unittest.TestCase):
             self.assertEqual(row["big_birth_date"], bars[alive["b"]][0])
             self.assertEqual(row["big_since_date"], bars[alive["since"]][0])
             self.assertEqual(float(row["big_guard"]), alive["guard"] / 100)
+            service_big = next(r for r in build_wave_positions(
+                "000001", bars, source_run_id="daily-test", run_id="daily-test")
+                if r["layer"] == "big" and r["bar_dt"] == bars[-1][0])
+            self.assertEqual(row["system_state"], service_big["system_state"])
             if snaps_s[-1] is not None and waves[-1].get("d") is None:
                 self.assertEqual(row["small_id"], "000001:small:" + bars[waves[-1]["b"]][0])
                 self.assertEqual(float(row["small_guard"]), waves[-1]["guard"] / 100)
             else:
                 self.assertEqual((row["small_id"], row["small_guard"]), ("", ""))
 
+
+    def test_cached_system_state_never_infers_from_directionless_rows(self):
+        self.assertEqual(daily._cached_system_state({'sym': 'x', 'big_dir': 'UP', 'date': '2026-12-08'}, None), 'up_alive')
+        self.assertEqual(daily._cached_system_state(
+            {'sym': 'x', 'big_dir': '', 'date': '2026-12-08'},
+            {'last_bar_dt': '2026-11-27', 'big': [['UP', '2020-01-02', 1, 1, 1]]}),
+            'transition')
+        self.assertEqual(daily._cached_system_state(
+            {'sym': 'x', 'big_dir': '', 'date': '2026-11-27'},
+            {'last_bar_dt': '2026-11-27', 'big': []}), 'uninitialized')
+        self.assertEqual(daily._cached_system_state(
+            {'sym': 'x', 'big_dir': '', 'date': '2026-11-26'},
+            {'last_bar_dt': '2026-11-27', 'big': [['UP', '2026-11-27', 1, 1]]}),
+            'uninitialized')
+        self.assertIsNone(daily._cached_system_state(
+            {'sym': 'x', 'big_dir': '', 'date': '2026-12-08'},
+            {'last_bar_dt': '2026-11-27', 'big': []}))
+        self.assertIsNone(daily._cached_system_state(
+            {'sym': 'x', 'big_dir': '', 'date': '2026-12-08'}, None))
+
+    def test_repair_system_state_replays_only_uncovered_symbols(self):
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as td:
+            path = os.path.join(td, 'state_2026-12-08.csv')
+            with open(path, 'w', encoding='utf-8', newline='') as fh:
+                fh.write('sym,date,big_dir\na,2026-12-08,UP\nb,2026-12-08,\n')
+            calls = []
+            def loader(targets):
+                calls.append(dict(targets))
+                bars = _walk(20)
+                start = date(2026, 11, 19)
+                return {'b': [((start + timedelta(days=i)).isoformat(), *bar[1:])
+                              for i, bar in enumerate(bars)]}
+            result = daily.repair_system_state_csv(
+                path, td, dead_pool_store={'symbols': {
+                    'a': {'last_bar_dt': '2026-11-27', 'big': []}}},
+                bars_loader=loader)
+            self.assertEqual(calls, [{'b': '2026-12-08'}])
+            self.assertEqual(result['replayed'], ['b'])
+            with open(path, encoding='utf-8-sig', newline='') as fh:
+                rows = list(csv.DictReader(fh))
+            self.assertEqual(rows[0]['system_state'], 'up_alive')
+            self.assertIn(rows[1]['system_state'], ('up_alive', 'down_alive', 'transition', 'uninitialized'))
 
 if __name__ == "__main__":
     unittest.main()

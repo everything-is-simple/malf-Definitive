@@ -40,6 +40,7 @@ sys.path.insert(0, os.path.join(ROOT, 'lab'))
 from malf.core import (small_run, small_waves, big_run, big_snaps, big_final_span, _px,
                        layer_relation, cum_gap, attach_gap_bars)
 from malf.percentile import ExpandingPool, pct
+from malf.service import big_system_state
 
 BASE = os.path.join(ROOT, 'data', 'raw', 'history', 'bars_all_history.csv')
 DELTA = os.path.join(ROOT, 'data', 'raw', 'history', 'bars_delta.csv')
@@ -265,6 +266,104 @@ def suffix(sym):
     return sym + '.SZ'
 
 
+
+def _cached_system_state(row, entry):
+    """Use the complete per-symbol dead-wave cache only when it covers this row's date."""
+    direction = row.get('big_dir', '')
+    if direction in ('UP', 'DN'):
+        return big_system_state({'dir': direction}, [], 0)
+    if direction:
+        raise ValueError('invalid big_dir for %s: %r' % (row.get('sym'), direction))
+    asof = row.get('date', '')
+    if entry is None or not asof:
+        return None
+    if any(wave[1] <= asof for wave in entry.get('big', [])):
+        return big_system_state(None, [{'d': -1}], 0)
+    if entry.get('last_bar_dt', '') >= asof:
+        return big_system_state(None, [], 0)
+    return None
+
+
+def load_bars_for_symbols(asof_by_symbol):
+    """Read only requested symbols from the raw files, clipping each to its row date."""
+    targets = set(asof_by_symbol)
+    rows = collections.defaultdict(list)
+    for path in (BASE, DELTA):
+        if not os.path.exists(path):
+            continue
+        with open(path, encoding='utf-8') as fh:
+            for row in csv.DictReader(fh):
+                symbol = row['symbol']
+                if symbol in targets and row['date'] <= asof_by_symbol[symbol]:
+                    rows[symbol].append((row['date'], float(row['open']), float(row['high']),
+                                         float(row['low']), float(row['close'])))
+    for symbol in rows:
+        rows[symbol].sort(key=lambda bar: bar[0])
+    return rows
+
+
+def _replay_system_state(bars):
+    if len(bars) < 2:
+        raise ValueError('system_state replay needs at least two bars')
+    high = [_px(bar[2]) for bar in bars]
+    low = [_px(bar[3]) for bar in bars]
+    events, _ = small_run(bars)
+    small = small_waves(events)
+    bigs, alive = big_run(high, low, small)
+    snapshots = big_snaps(high, low, bigs, alive)
+    last = len(bars) - 1
+    waves = bigs + ([alive] if alive is not None else [])
+    return big_system_state(snapshots[last], waves, last)
+
+
+def repair_system_state_csv(path, snapshots_dir, *, dead_pool_store=None,
+                            bars_loader=load_bars_for_symbols):
+    """Add/repair only system_state in an existing daily CSV, using cache plus exact targeted replay."""
+    if dead_pool_store is None:
+        import dead_pool
+        dead_pool_store = dead_pool.load(snapshots_dir)
+    if dead_pool_store is None:
+        raise ValueError('missing, invalid, or incompatible dead_pools cache')
+    with open(path, encoding='utf-8-sig', newline='') as fh:
+        reader = csv.DictReader(fh)
+        fields = list(reader.fieldnames or [])
+        rows = list(reader)
+    if 'system_state' not in fields:
+        fields.append('system_state')
+    cache = dead_pool_store['symbols']
+    unresolved = {}
+    states = {}
+    for row in rows:
+        state = _cached_system_state(row, cache.get(row['sym']))
+        if state is None:
+            unresolved[row['sym']] = row['date']
+        else:
+            states[row['sym']] = state
+    if unresolved:
+        bars_by_symbol = bars_loader(unresolved)
+        missing = set(unresolved) - set(bars_by_symbol)
+        if missing:
+            raise ValueError('no replay bars for: %s' % ', '.join(sorted(missing)))
+        for symbol, bars in bars_by_symbol.items():
+            if not bars or bars[-1][0] != unresolved[symbol]:
+                raise ValueError('replay bars do not reach row date for %s: %s != %s' % (
+                    symbol, bars[-1][0] if bars else None, unresolved[symbol]))
+            states[symbol] = _replay_system_state(bars)
+    for row in rows:
+        row['system_state'] = states[row['sym']]
+    temp = str(path) + '.tmp'
+    try:
+        with open(temp, 'w', encoding='utf-8-sig', newline='') as fh:
+            writer = csv.DictWriter(fh, fieldnames=fields)
+            writer.writeheader()
+            writer.writerows(rows)
+        os.replace(temp, path)
+    finally:
+        if os.path.exists(temp):
+            os.remove(temp)
+    return dict(rows=len(rows), states=dict(collections.Counter(r['system_state'] for r in rows)),
+                replayed=sorted(unresolved))
+
 # ---------- 进度条 ----------
 def bar(done, total, width=28):
     k = int(width * done / total) if total else width
@@ -283,6 +382,10 @@ def main():
                     help='重建历史快照：把 K 线截到该日（YYYY-MM-DD）后跑引擎；隐含 --no-sync')
     ap.add_argument('--out-dir', default=None,
                     help='state/summary 输出目录；非默认目录时不写 last_run.json、不做 diff、不出日报')
+    ap.add_argument('--repair-system-state', action='store_true',
+                    help='仅用完整死波缓存 + 未覆盖标的定点重放修复已有 CSV 的 system_state')
+    ap.add_argument('--snapshots-dir', default=os.path.join(ROOT, 'data', 'state', 'snapshots'),
+                    help='E-1 快照/已死波段缓存目录')
     a = ap.parse_args()
     rebuild = bool(a.asof)
     if rebuild:
@@ -298,6 +401,15 @@ def main():
             asof = _dt.date.fromisoformat(a.asof).isoformat()
         except ValueError:
             sys.exit('--asof 必须是 YYYY-MM-DD：%r' % a.asof)
+
+    if a.repair_system_state:
+        if not asof:
+            ap.error('--repair-system-state requires --asof YYYY-MM-DD')
+        target = os.path.join(out_dir, 'state_%s.csv' % asof)
+        result = repair_system_state_csv(target, a.snapshots_dir)
+        print('system_state repaired: rows=%d states=%s targeted_replay=%s' % (
+            result['rows'], result['states'], result['replayed']))
+        return
 
     # ── --status：快速鲜度报告 ──────────────────────────────────
     if a.status:
@@ -384,8 +496,9 @@ def main():
             sn, bn = snaps_s[last], snaps_b[last]
             small_alive = (SW[-1] if sn is not None and SW and SW[-1].get('d') is None else None)
             big_alive = alive if bn is not None else None
-            state[s] = dict(date=bars[last][0], small=sn, big=bn, bars=last + 1,
-                            small_wave=small_alive, big_wave=big_alive,
+            state[s] = dict(date=bars[last][0], small=sn, big=bn,
+                            system_state=big_system_state(bn, bigs + ([alive] if alive is not None else []), last),
+                            bars=last + 1, small_wave=small_alive, big_wave=big_alive,
                             rel=None if (sn is None or bn is None) else layer_relation(sn, bn))
         except Exception as e:                    # 单只失败不拖垮整批
             errors.append([s, '%s: %s' % (type(e).__name__, e)])
@@ -407,7 +520,8 @@ def main():
         st = state[s]
         sn, bn, rel = st['small'], st['big'], st['rel']
         c = cls.get(suffix(s), ('', '', ''))
-        rec = dict(sym=s, name=c[0], ind1=c[1], ind2=c[2], date=st['date'], bars=st['bars'])
+        rec = dict(sym=s, name=c[0], ind1=c[1], ind2=c[2], date=st['date'], bars=st['bars'],
+                   system_state=st['system_state'])
         if sn is None:
             rec.update(small_phase='', small_dir='', small_n='', small_nsw='', small_age='',
                        small_pct_n='', small_pct_span='', small_gap_bars='')

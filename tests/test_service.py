@@ -14,6 +14,7 @@ from malf.service import (
     CANDIDATE_FIELDS,
     SERVICE_VERSION,
     WAVE_POSITION_KEYS,
+    big_system_state,
     build_rank_pools,
     build_wave_positions,
     collect_dead_waves,
@@ -42,6 +43,15 @@ def walk(seed=1, n=180):
                      max(opening, close) + rng.uniform(0, 0.6),
                      min(opening, close) - rng.uniform(0, 0.6), close))
     return bars
+
+
+class TestBigSystemState(unittest.TestCase):
+    def test_four_big_layer_states(self):
+        self.assertEqual(big_system_state(None, [], 3), "uninitialized")
+        self.assertEqual(big_system_state({"dir": "UP"}, [], 3), "up_alive")
+        self.assertEqual(big_system_state({"dir": "DN"}, [], 3), "down_alive")
+        self.assertEqual(big_system_state(None, [{"b": 0, "d": 3}], 3), "transition")
+        self.assertEqual(big_system_state(None, [{"b": 0, "d": 1}], 3), "transition")
 
 
 class TestServiceAssembly(unittest.TestCase):

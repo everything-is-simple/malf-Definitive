@@ -418,15 +418,25 @@ def _big_previous(waves, wave):
 
 
 
+def big_system_state(snap, waves, bar_index):
+    """Return the v3.1 big-layer system state for one bar."""
+    if snap is not None:
+        return "up_alive" if snap["dir"] == "UP" else "down_alive"
+    if any(wave.get("d") == bar_index for wave in waves):
+        return "transition"
+    if any(wave.get("d") is not None and wave["d"] < bar_index for wave in waves):
+        return "transition"
+    return "uninitialized"
+
 def _big_record(base, snap, waves, small_trace, small_events, i, dates, symbol, timeframe,
                 relation, gap_bars, source_run_id, run_id, sample_version, H, L,
                 series=None, born_zone0=None):
     record = dict(base)
+    record["system_state"] = big_system_state(snap, waves, i)
     guard_series, ext_series = series if series is not None else (None, None)
     if snap is not None:
         wave = _big_wave_at(waves, i)
         direction = snap["dir"]
-        record["system_state"] = "up_alive" if direction == "UP" else "down_alive"
         record["wave_core_state"] = "alive"
         record["direction"] = direction
         if wave is not None:
@@ -479,7 +489,6 @@ def _big_record(base, snap, waves, small_trace, small_events, i, dates, symbol, 
 
     dead = next((w for w in waves if w.get("d") == i), None)
     if dead is not None:
-        record["system_state"] = "transition"
         record["direction"] = dead["dir"]
         record["old_wave_id"] = _wave_id(symbol, timeframe, "big", dead["b"])
         record["old_direction"] = dead["dir"]
@@ -503,7 +512,6 @@ def _big_record(base, snap, waves, small_trace, small_events, i, dates, symbol, 
         last_dead = max((w for w in waves if w.get("d") is not None and w["d"] < i),
                         key=lambda w: w["d"], default=None)
         if last_dead is not None:
-            record["system_state"] = "transition"
             record["direction"] = last_dead["dir"]
             record["old_wave_id"] = _wave_id(symbol, timeframe, "big", last_dead["b"])
             record["old_direction"] = last_dead["dir"]
