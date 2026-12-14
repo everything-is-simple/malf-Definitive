@@ -70,7 +70,7 @@
 补充实测（E1）：
 - 三个行情文件表头均为 `symbol,date,open,high,low,close`，**无 volume/amount**。
 - `build_history.py` L73 用 `struct.unpack('<iiiiifii', ...)` 读 TDX 32 字节日线记录，第 6/7 字段（成交额、成交量）解析后以 `_amt, _v` 丢弃，未写出。
-- `daily_state.py` L44 引用的申万分类表在 `I:\trading-reference\申万行业分类\`（项目外路径），说明行业映射来自项目外拷贝。
+- `daily_state.py` L44 引用的申万分类表在 `../trading-reference/申万行业分类`（项目外路径），说明行业映射来自项目外拷贝。
 
 ---
 
@@ -142,7 +142,7 @@
 ## §6 复现三步曲
 
 1. **数据从哪来**：全部本机。行情 `data/raw/history/bars_all_history.csv`（5,913 只 / 18,371,534 根 / 1990-12-19~2026-11-27，后复权含退市）；行业指数 `data/external/hithink/`；口径见同目录 `manifest.json`。
-2. **跑什么**（pwsh 7，项目根 `I:\malf-Definitive`，可直接复制）：
+2. **跑什么**（pwsh 7，项目根 `.`，可直接复制）：
 
 ```powershell
 # (1) 复核表头：应只有 symbol,date,open,high,low,close 五列

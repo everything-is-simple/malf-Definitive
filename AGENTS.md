@@ -45,5 +45,5 @@
 
 ## 环境
 
-Windows 本机，Git Bash 可用（路径写 `/i/malf-Definitive`），也有 PowerShell 7。项目根 `I:\malf-Definitive`。
+Windows 本机，Git Bash 可用（路径写 `/i/malf-Definitive`），也有 PowerShell 7。项目根 `.`。
 Python 标准库为主；数据 `data\raw\`（只进不改）、产物 `data\processed\`、脚本 `lab\`、引擎 `malf\core.py`、测试 `tests\`。

@@ -1038,7 +1038,7 @@ MALF 宽度只数一件事：**当根 bar 上，活大波段里向上的只数�
 | `data/processed/history/daily/summary_<日期>.json` | 每日回执：处理数、错误数、状态分布、停牌明细、同步统计 |
 
 ```powershell
-cd I:\malf-Definitive
+cd .
 python lab\build_history.py          # 原始数据：全历史 + 按年切
 python -m malf data/raw/history/bars_all_history.csv data/processed/_diag_history
 python lab\breadth_daily.py          # 宽度序列

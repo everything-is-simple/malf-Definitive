@@ -82,7 +82,7 @@ python lab/verify_incr.py --prev-run data/processed/<上轮 run> \
 ```
 ## Windows 日更排程（2026-12-09 实机核验）
 
-正式日更由 `I:/myeye-malf/scripts/tasks/daily_scheduler.py left` 承载，Windows 任务 `MALF-LeftDaily` 已启用，Administrator 交互式 Limited，工作日 16:10；统一 Python `C:/Python315/python.exe`，工作目录 `I:/myeye-malf`。驱动检查市场末根、最多 12 次 5 分钟重查、同日产物、并发重建/日更进程，并在左眼与观察台链开跑前只读检查全历史 OHLC 文件。首次新任务运行尚待当日日志验收；WorkBuddy 自动化状态未核实，避免双重调度。
+正式日更由 `../myeye-malf/scripts/tasks/daily_scheduler.py left` 承载，Windows 任务 `MALF-LeftDaily` 已启用，Administrator 交互式 Limited，工作日 16:10；统一 Python `C:/Python315/python.exe`，工作目录 `../myeye-malf`。驱动检查市场末根、最多 12 次 5 分钟重查、同日产物、并发重建/日更进程，并在左眼与观察台链开跑前只读检查全历史 OHLC 文件。首次新任务运行尚待当日日志验收；WorkBuddy 自动化状态未核实，避免双重调度。
 
 旧 `MALF-RebuildResume` 21:30 任务按既有安排保留至 2026-12-11；动态 HTTP 常驻服务不设排程。T-123 中记录的 WorkBuddy 日更链属于历史运维事实，不作为当前唯一调度入口；WorkBuddy 是否仍存在须另行核验，不能据此声称已停。
 
@@ -170,7 +170,7 @@ python lab/obs_paircheck.py \
 - 权威定义正文不改（已签署，P1–P34 全部生效）
 - 字段名 `big_cnt / big_nsw / big_age / big_guard` 一律不动
 - 观察台对外报告、仪表盘、compare.md 均用统一主词
-- 三系统术语对照表权威文件：`I:/myeye-malf/myeye/terms.py`
+- 三系统术语对照表权威文件：`../myeye-malf/myeye/terms.py`
 
 **补充定义：**
 - **结构年龄**（big_age）：本段大波段已经活了多少根（倒算继承后的年龄，P-28）。对应右眼 `bars_alive`（击穿出生后的年龄，不含继承）。

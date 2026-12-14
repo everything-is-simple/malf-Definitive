@@ -1,0 +1,552 @@
+{
+  "_notice": "草稿，2026-12-12。用户已裁决按小型工程改动处理（只加随包文件，不改引擎、不改 61 键、不改基线 JSONL）。尚未落盘到基线目录，落盘待用户确认。",
+  "schema_version": "wave-position-v1.3",
+  "service_version": "malf-service-v1.3",
+  "total_key_count": 61,
+  "authority": "MALF增强版v3.1A股权威定义-2026-12-03.md（§4.2.10 版本注册与字段交付表、§4.3.1 计数、§4.3.2–4.3.3 样本池与历史分位、§4.3.4 出生描述、§4.3.5 WavePosition、§4.6.8 两层配合、§5.1 复权、§5.2 价格比较域、§5.6 时点）；实现见 malf/service.py。本文件只做导出，与条文不一致时以条文为准。",
+  "key": {
+    "primary_key": [
+      "symbol",
+      "bar_dt",
+      "layer"
+    ],
+    "note": "权威定义 §4.3.5 的自然键是 symbol + timeframe + bar_dt + layer + service_version；本基线 timeframe 恒为 D1、service_version 恒为 malf-service-v1.3，所以实际按 (symbol, bar_dt, layer) 唯一。每个 (symbol, bar_dt) 必有 small、big 两条记录；只按日期作键会丢掉一层。"
+  },
+  "record_layout": {
+    "format": "JSON Lines：一行一条记录，没有文件头行，没有分隔行。",
+    "encoding": "UTF-8，一行以 LF（\\n）结束。",
+    "keys": "每条记录都带全部 61 键，键序固定（与本文件 fields 的顺序相同），分隔符紧凑（无空格）。",
+    "null": "未适用的字段一律为 JSON null，不省略键。",
+    "ordering": "文件按标的连续存放；同一标的内按日期升序，每个日期先 small 后 big。",
+    "types": "整数类字段为 JSON integer，两个分位为 JSON number（可带小数），价格字段为 JSON integer。"
+  },
+  "price_domain": {
+    "price_compare_policy": "hfq_x100_halfup_v1",
+    "price_fields": [
+      "active_guard_price",
+      "progress_extreme_price",
+      "up_candidate_pivot_price",
+      "up_candidate_gate_price",
+      "down_candidate_pivot_price",
+      "down_candidate_gate_price",
+      "broken_guard_price",
+      "old_final_progress_extreme_price",
+      "transition_boundary_high",
+      "transition_boundary_low"
+    ],
+    "encoding": "存储值 = 后复权价 x 100，四舍五入（half-up，非银行家舍入）到整数，然后严格比较。",
+    "unit": "存储值不是元，也不是万分之一元。存储值 / 100 才是后复权价（元）。",
+    "source": "后复权价取自输入文件 bars_all_history.csv 的 high / low 列；引擎只读这两列。",
+    "example": "000001 下标 20 那根（1991-05-02）后复权最高价 66.905166；66.905166 x 100 = 6690.5166，half-up 取整得 6691，即该标的 1991-06-03 记录里的 active_guard_price。",
+    "adjustment": "后复权因子自建，锚在每只标的的上市首根（F = 1），向前累乘除权乘子 m = P x (10 + 送股 + 配股) / (10P - 分红 + 配股价 x 配股)，P 为前收盘。本文件不提供复权因子。使用方自建因子时，除权事件取值和首根之前事件的处理须与 pre_listing_exrights_rule 一致，否则整条价格序列会相差一个固定倍数。"
+  },
+  "pre_listing_exrights_rule": {
+    "status": "用户 2026-12-12 裁决：维持现状。",
+    "rule": "除权事件日期早于或等于上市首根日期时，并入首根计算，前收盘 P 取首根收盘价（lab/build_history.py 的 adj_series：p_prev = closes[0]）。不跳过这类事件。",
+    "consequence": "这类标的的首根后复权价不等于不复权价（首根乘子不等于 1），之后整条序列同乘这个倍数。",
+    "scope": "受影响标的清单见 coverage_manifest.json 的 pre_listing_exrights_symbols。",
+    "example": "000001（平安银行）有一笔 1990-03-01 的配股，首根是 1991-04-03，首段后复权价是不复权价的 1.092066 倍。"
+  },
+  "fields": [
+    {
+      "key": "symbol",
+      "type": "string",
+      "nullable": false,
+      "non_null_in": "所有记录",
+      "description": "标的代码。深市不带后缀（000001 = 平安银行），沪市带 .SH（600519.SH），北交所带 .BJ。标的池只有 A 股，不含指数。三种写法各多少只见 coverage_manifest.json 的 market_distribution。"
+    },
+    {
+      "key": "timeframe",
+      "type": "string",
+      "nullable": false,
+      "non_null_in": "所有记录",
+      "description": "周期。本基线恒为 D1（日线）。",
+      "enum": [
+        "D1"
+      ]
+    },
+    {
+      "key": "bar_dt",
+      "type": "string",
+      "nullable": false,
+      "non_null_in": "所有记录",
+      "description": "该条记录对应的 K 线日期，ISO 8601（YYYY-MM-DD）。bar t 收盘后才能得到 bar t 的记录（权威定义 §5.6）；极值要再晚 k 根才确认。"
+    },
+    {
+      "key": "layer",
+      "type": "string",
+      "nullable": false,
+      "non_null_in": "所有记录",
+      "description": "波段尺度。small = 小波段，big = 大波段。每个 (symbol, bar_dt) 有 small、big 两条记录。",
+      "enum": [
+        "small",
+        "big"
+      ]
+    },
+    {
+      "key": "wave_id",
+      "type": "string | null",
+      "nullable": true,
+      "non_null_in": "up_alive、down_alive（下称 A）",
+      "description": "当前活波段的 ID，格式 '{symbol}:{timeframe}:{layer}:{birth_index}'，birth_index 为出生根的 0 起根序号。大层按 P28 倒算继承的出生记录，birth_index 可早于该记录所在根。uninitialized、transition 时为 null。"
+    },
+    {
+      "key": "system_state",
+      "type": "string",
+      "nullable": false,
+      "non_null_in": "所有记录",
+      "description": "uninitialized：结构不足，尚未初始化；up_alive / down_alive：本层有活波段；transition：本层守护点已被击穿，等待新波段确认。",
+      "enum": [
+        "down_alive",
+        "transition",
+        "uninitialized",
+        "up_alive"
+      ]
+    },
+    {
+      "key": "wave_core_state",
+      "type": "string | null",
+      "nullable": true,
+      "non_null_in": "up_alive、down_alive（下称 A）",
+      "description": "Core 层波段状态。A 时为 alive，其余为 null。",
+      "enum": [
+        "alive"
+      ]
+    },
+    {
+      "key": "direction",
+      "type": "string | null",
+      "nullable": true,
+      "non_null_in": "up_alive、down_alive（下称 A）、transition",
+      "description": "A：当前活波段方向（UP 上涨 / DN 下跌）。transition：被击穿的旧波段的方向（L-T5）。uninitialized 时为 null。",
+      "enum": [
+        "DN",
+        "UP"
+      ]
+    },
+    {
+      "key": "old_wave_id",
+      "type": "string | null",
+      "nullable": true,
+      "non_null_in": "transition 的全部记录；A 中仅击穿之后出生的出生记录（birth_type 为 same/opposite_direction_after_break）",
+      "description": "被击穿的旧波段 ID。initial 出生、非出生的 A 记录、uninitialized 时为 null。"
+    },
+    {
+      "key": "old_direction",
+      "type": "string | null",
+      "nullable": true,
+      "non_null_in": "同 old_wave_id",
+      "description": "被击穿的旧波段方向。取值范围同上。",
+      "enum": [
+        "DN",
+        "UP"
+      ]
+    },
+    {
+      "key": "break_dt",
+      "type": "string | null",
+      "nullable": true,
+      "non_null_in": "同 old_wave_id",
+      "description": "旧波段守护点被击穿那根的日期（ISO 8601）。"
+    },
+    {
+      "key": "broken_guard_pivot_id",
+      "type": "string | null",
+      "nullable": true,
+      "non_null_in": "仅 transition",
+      "description": "被击穿的守护点的枢轴 ID。格式 '{symbol}:{timeframe}:{layer}:pivot:{index}'，index 为该标的 K 线序列（输入文件内按日期升序）的 0 起根序号。"
+    },
+    {
+      "key": "broken_guard_price",
+      "type": "integer | null",
+      "nullable": true,
+      "non_null_in": "仅 transition",
+      "description": "被击穿的守护点价格（价格域见 price_domain）。"
+    },
+    {
+      "key": "old_final_progress_extreme_pivot_id",
+      "type": "string | null",
+      "nullable": true,
+      "non_null_in": "仅 transition",
+      "description": "旧波段最终进展极值的枢轴 ID。格式 '{symbol}:{timeframe}:{layer}:pivot:{index}'，index 为该标的 K 线序列（输入文件内按日期升序）的 0 起根序号。"
+    },
+    {
+      "key": "old_final_progress_extreme_price",
+      "type": "integer | null",
+      "nullable": true,
+      "non_null_in": "仅 transition",
+      "description": "旧波段最终进展极值的价格（上涨波段取波段最高价，下跌波段取波段最低价；价格域见 price_domain）。"
+    },
+    {
+      "key": "transition_boundary_high",
+      "type": "integer | null",
+      "nullable": true,
+      "non_null_in": "仅 transition",
+      "description": "过渡区上边界价格，只作审计。与 transition_boundary_low 一起由旧波段最终进展极值和被击穿守护点构成，恒有 high >= low。"
+    },
+    {
+      "key": "transition_boundary_low",
+      "type": "integer | null",
+      "nullable": true,
+      "non_null_in": "仅 transition",
+      "description": "过渡区下边界价格，只作审计。"
+    },
+    {
+      "key": "active_guard_pivot_id",
+      "type": "string | null",
+      "nullable": true,
+      "non_null_in": "up_alive、down_alive（下称 A）",
+      "description": "当根生效的守护点枢轴 ID（上涨波段的守护点是低点，下跌波段是高点）。格式 '{symbol}:{timeframe}:{layer}:pivot:{index}'，index 为该标的 K 线序列（输入文件内按日期升序）的 0 起根序号。"
+    },
+    {
+      "key": "active_guard_price",
+      "type": "integer | null",
+      "nullable": true,
+      "non_null_in": "up_alive、down_alive（下称 A）",
+      "description": "当根生效的守护点价格（上涨波段为低点价，下跌波段为高点价；价格域见 price_domain）。"
+    },
+    {
+      "key": "progress_extreme_pivot_id",
+      "type": "string | null",
+      "nullable": true,
+      "non_null_in": "up_alive、down_alive（下称 A）",
+      "description": "当根为止本波段的进展极值枢轴 ID。格式 '{symbol}:{timeframe}:{layer}:pivot:{index}'，index 为该标的 K 线序列（输入文件内按日期升序）的 0 起根序号。"
+    },
+    {
+      "key": "progress_extreme_price",
+      "type": "integer | null",
+      "nullable": true,
+      "non_null_in": "up_alive、down_alive（下称 A）",
+      "description": "当根为止本波段的进展极值价格：上涨波段 = 本波段至今最高价，下跌波段 = 至今最低价。就是 123-2b 反馈里误写成 progress_extreme 的那个字段。A 记录上全部有值。"
+    },
+    {
+      "key": "candidate_count",
+      "type": "integer",
+      "nullable": false,
+      "non_null_in": "所有记录",
+      "description": "本条记录发布的候选个数，取 0 / 1 / 2。A 记录恒为 0（活波段期间没有候选）。"
+    },
+    {
+      "key": "up_candidate_guard_pivot_id",
+      "type": "string | null",
+      "nullable": true,
+      "non_null_in": "uninitialized（已有盘整时）、transition",
+      "description": "向上候选的枢轴 ID（盘整低点）。即使出现在 big 层记录上，ID 里的 layer 也是 small：大层候选与小层候选原样相同。"
+    },
+    {
+      "key": "up_candidate_pivot_price",
+      "type": "integer | null",
+      "nullable": true,
+      "non_null_in": "uninitialized（已有盘整时）、transition",
+      "description": "向上候选枢轴价格（价格域见 price_domain）。"
+    },
+    {
+      "key": "up_candidate_gate_price",
+      "type": "integer | null",
+      "nullable": true,
+      "non_null_in": "uninitialized（已有盘整时）、transition",
+      "description": "向上候选的门禁价格：最高价严格高于它才确认上涨波段出生（价格域见 price_domain）。"
+    },
+    {
+      "key": "up_candidate_void_count",
+      "type": "integer | null",
+      "nullable": true,
+      "non_null_in": "uninitialized（已有盘整时）、transition",
+      "description": "向上候选盘整作废重来的次数。"
+    },
+    {
+      "key": "down_candidate_guard_pivot_id",
+      "type": "string | null",
+      "nullable": true,
+      "non_null_in": "uninitialized（已有盘整时）、transition",
+      "description": "向下候选的枢轴 ID（盘整高点）。ID 里的 layer 同样是 small。"
+    },
+    {
+      "key": "down_candidate_pivot_price",
+      "type": "integer | null",
+      "nullable": true,
+      "non_null_in": "uninitialized（已有盘整时）、transition",
+      "description": "向下候选枢轴价格（价格域见 price_domain）。"
+    },
+    {
+      "key": "down_candidate_gate_price",
+      "type": "integer | null",
+      "nullable": true,
+      "non_null_in": "uninitialized（已有盘整时）、transition",
+      "description": "向下候选的门禁价格：最低价严格低于它才确认下跌波段出生（价格域见 price_domain）。"
+    },
+    {
+      "key": "down_candidate_void_count",
+      "type": "integer | null",
+      "nullable": true,
+      "non_null_in": "uninitialized（已有盘整时）、transition",
+      "description": "向下候选盘整作废重来的次数。"
+    },
+    {
+      "key": "birth_bar_id",
+      "type": "string | null",
+      "nullable": true,
+      "non_null_in": "仅 A 中的出生记录（birth_bar_id 非 null 的记录）",
+      "description": "出生根的枢轴 ID，index 即本条记录 bar_dt 那根的根序号。"
+    },
+    {
+      "key": "confirmed_wave_id",
+      "type": "string | null",
+      "nullable": true,
+      "non_null_in": "仅 A 中的出生记录（birth_bar_id 非 null 的记录）",
+      "description": "确认出生的波段 ID，出生记录上等于 wave_id。"
+    },
+    {
+      "key": "new_count",
+      "type": "integer | null",
+      "nullable": true,
+      "non_null_in": "up_alive、down_alive（下称 A）",
+      "description": "推进次数：本波段到现在，新高 K 线（下跌波段为新低 K 线）的累计只数。小层出生那根记 1，每刷新一次极值 +1，不刷新时不变也不清零。大层 P28 倒算继承的出生记录带继承值，不一定等于 1。"
+    },
+    {
+      "key": "no_new_span",
+      "type": "integer | null",
+      "nullable": true,
+      "non_null_in": "up_alive、down_alive（下称 A）",
+      "description": "未推进时长：距上一根新高 / 新低 K 线过了几根 bar。出生那根为 0，每刷新一次归 0，其余每根 +1。"
+    },
+    {
+      "key": "wave_age",
+      "type": "integer | null",
+      "nullable": true,
+      "non_null_in": "up_alive、down_alive（下称 A）",
+      "description": "波段年龄：出生那根为 0，之后每根 +1。大层 P28 倒算继承的出生记录带继承值。"
+    },
+    {
+      "key": "transition_span",
+      "type": "integer | null",
+      "nullable": true,
+      "non_null_in": "transition 的全部记录；A 中仅出生记录",
+      "description": "过渡区持续根数。transition 记录上：击穿那根为 0，之后每根 +1。出生记录上：这次过渡一共持续的根数。uninitialized、非出生的 A 记录为 null。"
+    },
+    {
+      "key": "update_rank",
+      "type": "number | null",
+      "nullable": true,
+      "non_null_in": "up_alive、down_alive（下称 A），且该层、该方向的分位池当时已有 30 个或更多样本（池未满时为 null，见 description）",
+      "description": "推进分位 = 池内 final_new_count 严格小于当前 new_count 的样本数 / 池内样本数，范围 [0, 1]。池 = 全市场同一层、同一方向、已终止且终止日不晚于当前 bar 的波段（含本标的自己的已死波段）。池不足 30 个样本时为 null，不补、不扩范围；因此每层每方向在全市场最早的一批存活记录上这个字段是 null，池满之后不再出现 null。分位是排位，不是概率。"
+    },
+    {
+      "key": "stagnation_rank",
+      "type": "number | null",
+      "nullable": true,
+      "non_null_in": "up_alive、down_alive（下称 A），且分位池当时已有 30 个或更多样本（同 update_rank）",
+      "description": "停滞分位 = 池内 final_no_new_span 严格小于当前 no_new_span 的样本数 / 池内样本数。池与 null 规则同 update_rank。"
+    },
+    {
+      "key": "birth_type",
+      "type": "string | null",
+      "nullable": true,
+      "non_null_in": "仅 A 中的出生记录（birth_bar_id 非 null 的记录）",
+      "description": "出生类型。initial：初始化后的第一个波段；same_direction_after_break / opposite_direction_after_break：过渡区里确认出的新波段，与被击穿的旧波段同向 / 反向。",
+      "enum": [
+        "initial",
+        "opposite_direction_after_break",
+        "same_direction_after_break"
+      ]
+    },
+    {
+      "key": "consolidation_span",
+      "type": "integer | null",
+      "nullable": true,
+      "non_null_in": "仅 A 中的出生记录（birth_bar_id 非 null 的记录）",
+      "description": "盘整区根数（低点到停顿那根）。"
+    },
+    {
+      "key": "consolidation_birth_bar",
+      "type": "integer | null",
+      "nullable": true,
+      "non_null_in": "仅 A 中的出生记录（birth_bar_id 非 null 的记录）",
+      "description": "盘整成立根的根序号（0 起，与枢轴 ID 的 index 同一坐标系）。"
+    },
+    {
+      "key": "void_count",
+      "type": "integer | null",
+      "nullable": true,
+      "non_null_in": "仅 A 中的出生记录（birth_bar_id 非 null 的记录）",
+      "description": "这次出生之前，盘整作废重来的次数。"
+    },
+    {
+      "key": "hl_count",
+      "type": "integer | null",
+      "nullable": true,
+      "non_null_in": "up_alive、down_alive（下称 A）",
+      "description": "守护序列计数。上涨波段记 HL：1 = 出生守护点，之后每确认一个比当前守护点高的分形低点 +1，守护点跟着上移；下跌波段镜像记 LH。等于不抬、不加 1。"
+    },
+    {
+      "key": "phase",
+      "type": "string | null",
+      "nullable": true,
+      "non_null_in": "up_alive、down_alive（下称 A）",
+      "description": "本层三态（只用本层已记着的数）。advance：本根刷新本层极值；raised：停顿中，最近确认的 HL / LH 在最近一次新高之后；wait：停顿中，没有新的 HL / LH。",
+      "enum": [
+        "advance",
+        "raised",
+        "wait"
+      ]
+    },
+    {
+      "key": "layer_relation",
+      "type": "string",
+      "nullable": false,
+      "non_null_in": "所有记录",
+      "description": "两层关系（P30 四格）。same：两层都活着且同向；counter：两层都活着且反向；small_gap：小层空、大层在；none：两层都空；small_only：小层在、大层空，结构上不出现，留作自检。同一标的同一日期的 small、big 两条记录取值相同。",
+      "enum": [
+        "counter",
+        "none",
+        "same",
+        "small_gap",
+        "small_only"
+      ]
+    },
+    {
+      "key": "small_below_big_high",
+      "type": "boolean | null",
+      "nullable": true,
+      "non_null_in": "up_alive、down_alive（下称 A） 且 layer_relation = same（两层的记录都有值）",
+      "description": "小波段的进展极值是否低于大波段前高。其余情况为 null。"
+    },
+    {
+      "key": "gap_bars",
+      "type": "integer | null",
+      "nullable": true,
+      "non_null_in": "本基线恒为 null",
+      "description": "过渡区内的缺口 bar 数。生产本基线时没有提供交易日历，所以全部记录为 null。"
+    },
+    {
+      "key": "ambiguous_intraday_event",
+      "type": "boolean | null",
+      "nullable": true,
+      "non_null_in": "仅 transition",
+      "description": "审计标记（P26）：旧波段死亡那根，同一根 K 线既刷新了极值又击穿了守护点时为 true（日线还原不了盘中先后）。只标记，不改判定。"
+    },
+    {
+      "key": "prior_dir",
+      "type": "string | null",
+      "nullable": true,
+      "non_null_in": "仅 transition",
+      "description": "过渡来向，等于同一条记录的 old_direction（P32）。",
+      "enum": [
+        "DN",
+        "UP"
+      ]
+    },
+    {
+      "key": "beyond_frame",
+      "type": "boolean | null",
+      "nullable": true,
+      "non_null_in": "up_alive、down_alive（下称 A），且 layer = small、layer_relation = same",
+      "description": "小波段是否已突破大波段前高（P33）：等于 not small_below_big_high。其余情况为 null。"
+    },
+    {
+      "key": "box_type",
+      "type": "string | null",
+      "nullable": true,
+      "non_null_in": "仅 A 中的出生记录（birth_bar_id 非 null 的记录）",
+      "description": "盘整类型（P34 乙口径）。闪破：出生根紧邻盘整成立根（出生根序号 = consolidation_birth_bar + 1）；盘整：成立后隔了 2 根或更多才出生。",
+      "enum": [
+        "盘整",
+        "闪破"
+      ]
+    },
+    {
+      "key": "core_rule_version",
+      "type": "string",
+      "nullable": false,
+      "non_null_in": "所有记录",
+      "description": "Core 语义版本。",
+      "enum": [
+        "malf-core-v3.1"
+      ]
+    },
+    {
+      "key": "lifespan_rule_version",
+      "type": "string",
+      "nullable": false,
+      "non_null_in": "所有记录",
+      "description": "Lifespan 语义版本。",
+      "enum": [
+        "malf-lifespan-v3.1"
+      ]
+    },
+    {
+      "key": "pivot_detection_rule_version",
+      "type": "string",
+      "nullable": false,
+      "non_null_in": "所有记录",
+      "description": "极值确认规则版本。",
+      "enum": [
+        "fractal_k2_v1.0"
+      ]
+    },
+    {
+      "key": "core_event_ordering_version",
+      "type": "string",
+      "nullable": false,
+      "non_null_in": "所有记录",
+      "description": "事件顺序版本。",
+      "enum": [
+        "core-event-order-v1"
+      ]
+    },
+    {
+      "key": "price_compare_policy",
+      "type": "string",
+      "nullable": false,
+      "non_null_in": "所有记录",
+      "description": "价格比较域编码，含义见 price_domain。",
+      "enum": [
+        "hfq_x100_halfup_v1"
+      ]
+    },
+    {
+      "key": "sample_version",
+      "type": "string",
+      "nullable": false,
+      "non_null_in": "所有记录",
+      "description": "输入样本定义版本。",
+      "enum": [
+        "input-defined-v1"
+      ]
+    },
+    {
+      "key": "service_version",
+      "type": "string",
+      "nullable": false,
+      "non_null_in": "所有记录",
+      "description": "Service 接口语义与发布约定版本。",
+      "enum": [
+        "malf-service-v1.3"
+      ]
+    },
+    {
+      "key": "schema_version",
+      "type": "string",
+      "nullable": false,
+      "non_null_in": "所有记录",
+      "description": "字段集版本。本版本 61 键。",
+      "enum": [
+        "wave-position-v1.3"
+      ]
+    },
+    {
+      "key": "source_run_id",
+      "type": "string",
+      "nullable": false,
+      "non_null_in": "所有记录",
+      "description": "输入数据来源运行标识，本基线恒为 o7_v12_backfill_20261214。这是 2026-12-04 执行的 v1.2 回填运行的标识（malf-Definitive TASK-LOG T-86），其中的 20261214 不是执行日期。该运行的目录已在封账清盘时删除（T-100）。"
+    },
+    {
+      "key": "run_id",
+      "type": "string",
+      "nullable": false,
+      "non_null_in": "所有记录",
+      "description": "产出本文件的运行标识，本基线恒为 o7_v13_full_history_20261204。基线目录名是 o7_v13_e1_20261205，两者不一致的原因见 coverage_manifest.json 的 identity。"
+    }
+  ]
+}
