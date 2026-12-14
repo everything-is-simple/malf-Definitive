@@ -14,6 +14,102 @@ C 股票代码 / D 公司简称 / E 一级 / F 二级 / G 三级），读取脚�
 
 用法：.venv/Scripts/python.exe lab/build_sw_classification.py
 """
+
+# ==== PATH-SHIM (auto, drive-independent) ====
+# 说明：本段由 fix-paths.py 注入。作用是把历史遗留的 X:\绝对路径
+# 在运行时映射到「项目所在盘/工作区」下的相对位置，换盘符无需改代码。
+# 需要强制指定工作区时，设置环境变量 MALF_WORKSPACE=<工作区根目录>。
+import os as _shim_os
+import re as _shim_re
+
+
+def _shim_project_root():
+    p = _shim_os.path.dirname(_shim_os.path.abspath(__file__))
+    cur = p
+    for _ in range(6):
+        if _shim_os.path.isdir(_shim_os.path.join(cur, ".git")):
+            return cur
+        nxt = _shim_os.path.dirname(cur)
+        if nxt == cur:
+            break
+        cur = nxt
+    return p
+
+
+def _shim_workspace():
+    env = _shim_os.environ.get("MALF_WORKSPACE")
+    if env:
+        return env
+    proj = _shim_project_root()
+    ws = _shim_os.path.dirname(proj)
+    probe = proj
+    for _ in range(3):
+        probe = _shim_os.path.dirname(probe)
+        if probe and _shim_os.path.isdir(_shim_os.path.join(probe, "malf-Definitive")):
+            ws = probe
+            break
+    return ws
+
+
+_SHIM_WS = _shim_workspace()
+_SHIM_BASE = _shim_project_root()
+_SHIM_CACHE = {}
+
+
+def _shim_deep_lookup(top):
+    """在 工作区/工作区下一层 里找同名目录，兜住“项目被放进子文件夹”的情况。"""
+    if top in _SHIM_CACHE:
+        return _SHIM_CACHE[top]
+    found = None
+    roots = [_SHIM_WS]
+    try:
+        for name in _shim_os.listdir(_SHIM_WS):
+            sub = _shim_os.path.join(_SHIM_WS, name)
+            if _shim_os.path.isdir(sub):
+                roots.append(sub)
+    except OSError:
+        pass
+    for r in roots:
+        cand = _shim_os.path.join(r, top)
+        if _shim_os.path.isdir(cand):
+            found = cand
+            break
+    _SHIM_CACHE[top] = found
+    return found
+
+
+def _fx(_p):
+    """把 X:\a\b / Y:/a/b 映射成 <工作区>/a/b（按存在性择优）。"""
+    _p = str(_p)
+    _m = _shim_re.match(r"^([A-Za-z]):[\\/]+(.*)$", _p)
+    if not _m:
+        return _p
+    rel = _m.group(2).replace("/", _shim_os.sep)
+    cands = []
+    base = _SHIM_BASE
+    for _ in range(4):
+        base = _shim_os.path.dirname(base)
+        if not base:
+            break
+        cands.append(_shim_os.path.join(base, rel))
+    cands.append(_shim_os.path.join(_SHIM_WS, rel))
+    for c in cands:
+        if _shim_os.path.exists(c):
+            return c
+    top = rel.split(_shim_os.sep)[0]
+    deep = _shim_deep_lookup(top)
+    if deep:
+        cand = _shim_os.path.join(deep, *rel.split(_shim_os.sep)[1:])
+        if _shim_os.path.exists(cand):
+            return cand
+        if len(rel.split(_shim_os.sep)) == 1:
+            return deep
+    return cands[0]
+
+
+# ==== /PATH-SHIM ====
+
+# _PATH_SHIM_V1_
 import argparse
 import datetime
 import json
@@ -24,7 +120,7 @@ import sys
 import xlrd
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-REF_DIR = r'I:\trading-reference\申万行业分类'
+REF_DIR = _fx(r'I:\trading-reference\申万行业分类')
 # 官网原件按下载日另存，不覆盖目录里的旧文件
 OFFICIAL_TAG = '官网_20261204'
 HIST = os.path.join(REF_DIR, f'StockClassifyUse_stock_{OFFICIAL_TAG}.xls')

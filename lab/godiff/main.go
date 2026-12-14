@@ -7,12 +7,34 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"path/filepath"
 	"strconv"
 
 	"godiff/malf"
 )
 
 var targets = []string{"000001", "600519.SH", "300750", "601318.SH", "688981.SH"}
+
+// resolveDefault 从当前目录逐级向上找工作区里的相对路径，
+// 避免把盘符绝对路径写死在源码里（项目换盘/换目录后仍可运行）。
+func resolveDefault(rel string) string {
+	rel = filepath.FromSlash(rel)
+	if wd, err := os.Getwd(); err == nil {
+		for d := wd; ; {
+			for _, cand := range []string{filepath.Join(d, rel), filepath.Join(d, "malf-Definitive", rel)} {
+				if _, err := os.Stat(cand); err == nil {
+					return cand
+				}
+			}
+			parent := filepath.Dir(d)
+			if parent == d {
+				break
+			}
+			d = parent
+		}
+	}
+	return rel
+}
 
 type rec struct {
 	Symbol string  `json:"symbol"`
@@ -27,7 +49,7 @@ type rec struct {
 func main() {
 	path := os.Getenv("MALF_BARS_CSV")
 	if path == "" {
-		path = `I:\malf-Definitive\data\raw\history\bars_all_history.csv`
+		path = resolveDefault("data/raw/history/bars_all_history.csv")
 	}
 	f, err := os.Open(path)
 	if err != nil {

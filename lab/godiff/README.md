@@ -5,19 +5,19 @@
 ## 准备（用前先复制 Go 引擎源码，不入库）
 
 ```powershell
-cd I:\malf-Definitive\lab\godiff
+cd lab/godiff
 New-Item -ItemType Directory -Force -Path malf
-Copy-Item I:\arc-pinbar\internal\malf\core.go,`
-          I:\arc-pinbar\internal\malf\levels.go,`
-          I:\arc-pinbar\internal\malf\market.go,`
-          I:\arc-pinbar\internal\malf\percentile.go,`
-          I:\arc-pinbar\internal\malf\types.go  .\malf\ -Force
+Copy-Item ../新建文件夹/arc-pinbar/internal/malf/core.go,`
+          ../新建文件夹/arc-pinbar/internal/malf/levels.go,`
+          ../新建文件夹/arc-pinbar/internal/malf/market.go,`
+          ../新建文件夹/arc-pinbar/internal/malf/percentile.go,`
+          ../新建文件夹/arc-pinbar/internal/malf/types.go  .\malf\ -Force
 ```
 
 ## 跑
 
 ```powershell
-$env:MALF_BARS_CSV='I:\malf-Definitive\data\raw\history\bars_all_history.csv'
+$env:MALF_BARS_CSV='data/raw/history/bars_all_history.csv'
 go run . > ..\..\data\processed\gap_bars_20261130\go_after.json
 cd ..\..
 .\.venv\Scripts\python.exe lab\gap_bars_verify.py godiff
