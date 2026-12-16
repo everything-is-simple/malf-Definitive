@@ -5,6 +5,8 @@
 > **证据路径**：相对仓库根；`data/processed/**` 不入库（`.gitignore`），但可由 §9 的脚本重跑。
 >
 > 最近更新：2026-12-06（T-106 增量线运行账：日志 + 状态 + 退出码，177 tests OK；T-107 日报 00–05 收口：04 去重 1.2MB → 399KB、breadth 补回 11-30、孤儿脚本下线、pool v2 补登记、reports 不入库）
+>
+> 格式统一（2026-12-16，T-134 / 观察台 GAP-03）：历史 T-01…T-133 原样保留（主体 7 列，个别既有行 8 列不改写）；自 T-134 起新增条目统一采用上位规范九列（`# | 日期 | 步号 | 命题 | 做法（命令） | 产物路径 | 结论 | 证据等级 | 状态`），置于文末「五、九列格式新增条目」。
 
 ## 一、规则层（引擎与条文对齐）
 
@@ -189,3 +191,11 @@
 | T-131 | 2026-12-09 | 今日运行恢复与旧阈值测试修正 | 通达信下载至 12-09；行业源五年请求超时，改用滚动增量补齐 90 个行业并生成 breadth；全 A 状态 5925 行、错误 0、有效 5579、UP 993。全量测试发现 T-127 已授权 MAX_ERRORS=40，但旧测试仍要求 31 个 too_short 被拒；仅将测试拒绝边界改为 MAX_ERRORS+1，规则与引擎未改 | test_rebuild_history.py 29 tests OK；观察台 verify --asof 2026-12-09 --run：完整 236 tests，0 failure / 0 error；全市场产线/独立重放 5925 行零差异。计划任务重新触发时跳过完整当日产物，结果 0 | 观察台 HANDOFF-2026-12-09.md、data/logs/left_stocks_20261209.log、data/replay/left_tests_utf8.log | E1 | 完成 |
 | T-132 | 2026-12-12 | 消费端（123-2b）反馈：随包说明文件草稿 | 用户裁决（TODO 三·补-5）：FB-0 上市首根之前日期的除权事件维持并入首根的现行口径；FB-1～FB-4 按小型工程改动处理，只加随包文件。在 `packaging_draft_20261212/` 起草三份文件：`field_definitions.json`（61 键，键序与 `malf/service.py` 的 WAVE_POSITION_KEYS 相同，含枚举、价格域 hfq_x100_halfup_v1 换算、键维度、首根前除权规则）、`coverage_manifest.json`（5,913 只逐标的首末日期与根数、市场分布、输入与输出文件指纹、目录名与 run_id 的对应、内容分布、首根前除权受影响标的 313 只）、`sample_wave_positions.jsonl`（19 条，覆盖三种状态、两层、候选、分位、三个市场）。引擎、61 键、基线 JSONL、README 均未改动；草稿尚未落盘到基线目录 | 整文件 SHA256 `ac49a221…230e0`（64,349,996,450 字节，36,743,068 条 = 2 × 18,371,534 根 = run_metadata），与 123-2b 在其 TASK-LOG T-013 自算的值相同；输入文件 `bars_all_history.csv` SHA256 `8d8ed90d…203a7f8`；61 键的整文件空值数逐键与字段定义的适用范围相符（分位两键核下界：存活记录中 13,487 条为空，全部在 1991–1993 年分位池未满 30 条期间）；示例 19 行按字节偏移在基线中逐行原样找到 | `packaging_draft_20261212/`（三份草稿）；`.workbuddy/tmp/fb_build_fields.py`、`fb_build_manifest.py`、`fb_build_sample.py` 及 `fb_*.json` 扫描结果 | E1 | 草稿完成（未提交，落盘待用户确认） |
 | T-133 | 2026-12-16 | 已结算波段年度归档刷新（观察台 T-85 / TODO W-18 请求，用户明确要求） | 年度归档 `data/processed/history/yearly/waves_dead_*` 最后一次由 2026-11-28 全长跑切出、只到 2026-11-27，日更线只落 state CSV，导致观察台 Alpha 名单跨日不变 | 新增 `lab/refresh_yearly_archive.py`：按 daily_state 相同引擎入口（malf.core）对 `bars_all_history.csv` + `bars_delta.csv` 合并序列全市场重放 5,926 只，收集已死小/大波段；旧年份逐行核对一致才允许落盘，仅替换变化年份并更新 `malf_2026_summary.json` 与 `yearly_index.json`，原文件备份到 `yearly/_backup_refresh/`，报告 `yearly/_refresh_report.json`；不改引擎、不改规则文件 | `lab/refresh_yearly_archive.py`、`data/processed/history/yearly/waves_dead_2026_{small,big}.csv`、`malf_2026_summary.json`、`yearly_index.json`、`_refresh_report.json`、日志 `data/processed/run_logs/refresh_yearly_20261216.log` | E1 实测：5926 只 / 570s；只 2026 变化：small 56,645→60,528（+3,883）、big 16,555→17,226（+671）；旧 2005–2025 各年逐行 0 缺失 0 字段不一致；最长死亡日 小/大 均 2026-12-15；错误 0 | 完成 |
+
+## 五、九列格式新增条目（2026-12-16 起，T-134 / GAP-03）
+
+> 上位规范 §五九列：`# | 日期 | 步号 | 命题 | 做法（命令） | 产物路径 | 结论 | 证据等级 | 状态`。历史 7 列条目不改写；本区起新条目一律九列。规则与引擎零改动。
+
+| # | 日期 | 步号 | 命题 | 做法（命令） | 产物路径 | 结论 | 证据等级 | 状态 |
+|---|---|---|---|---|---|---|---|---|
+| T-134 | 2026-12-16 | Step 19 工程变更（文档治理） | 左眼 TODO 状态符号与 TASK-LOG 格式对齐观察台治理（观察台 GAP-03 / GAP-04，用户明确授权） | ① `TODO.md`：状态列与图例的 ⬜/🟨/✅ 统一替换为 `[ ]` / `[~]` / `[x]`（历史条目文字不改，仅换标记）；② `TASK-LOG.md`：历史 T-01…T-133 原样保留（主体 7 列，个别既有行 8 列不改写），本行起新增九列格式（补 步号 / 命题 / 做法 / 证据等级 / 状态）；规则与引擎零改动 | `TODO.md`；`TASK-LOG.md` | TODO 原 ⬜ 6 / 🟨 1 / ✅ 36 共 43 处已替换为 `[ ]` / `[~]` / `[x]`（图例说明另加 1 组示例），残留 0；TASK-LOG 新增九列区，T-01…T-134 编号唯一、升序 | E1（Python 逐行统计 + git diff） | 完成 |
