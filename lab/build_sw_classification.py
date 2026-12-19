@@ -78,6 +78,15 @@ def _shim_deep_lookup(top):
     return found
 
 
+def _shim_available_roots():
+    roots = []
+    for _c in "ABCDEFGHIJKLMNOPQRSTUVWXYZ":
+        _r = _c + ":" + _shim_os.sep
+        if _shim_os.path.isdir(_r):
+            roots.append(_r)
+    return roots
+
+
 def _fx(_p):
     """把 X:\a\b / Y:/a/b 映射成 <工作区>/a/b（按存在性择优）。"""
     _p = str(_p)
@@ -104,6 +113,10 @@ def _fx(_p):
             return cand
         if len(rel.split(_shim_os.sep)) == 1:
             return deep
+    for _root in _shim_available_roots():
+        cand = _shim_os.path.join(_root, rel)
+        if _shim_os.path.exists(cand):
+            return cand
     return cands[0]
 
 
