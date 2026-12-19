@@ -19,6 +19,8 @@
 产出：
   data/processed/history/daily/state_<日期>.csv     每只股票一行（两层状态 + 分位 + 关系）
   data/processed/history/daily/summary_<日期>.json  汇总（处理进度、状态分布、批次口径）
+  data/processed/history/daily/errors_<日期>.csv   完整输入/引擎异常账本（单标的失败不静默）
+  data/processed/history/daily/input_manifest.json 输入字段、价格口径、样本与产物字段清单
   data/processed/history/daily/last_run.json        最近一次运行的回执
 
 口径与 lab/stock_list.py 完全一致（同一套 malf.core 函数、同一套分位池、同一套列名）。
@@ -124,6 +126,7 @@ import argparse
 import collections
 import csv
 import json
+import math
 import os
 import struct
 import sys
@@ -150,6 +153,7 @@ PFX = {'sh': ('600', '601', '603', '605', '688', '689'),
        'bj': ('430', '831', '832', '833', '834', '835', '836', '837', '838', '839',
               '870', '920')}
 csv.field_size_limit(1 << 20)
+ERROR_COLS = ('symbol', 'stage', 'error_class', 'message', 'source')
 
 
 # ---------- 通达信读取 / 复权 ----------
@@ -308,17 +312,46 @@ def sync(verbose=True):
 
 
 # ---------- 读入合并序列 ----------
-def load_bars(limit=0, verbose=True):
+def load_bars(limit=0, verbose=True, errors=None):
     rows = collections.defaultdict(list)
+    bad_symbols = set()
     for path in (BASE, DELTA):
         if not os.path.exists(path):
+            if errors is not None:
+                errors.append(dict(symbol='', stage='source', error_class='MissingInput',
+                                   message='input file not found', source=path))
             continue
         with open(path, encoding='utf-8') as fh:
-            for r in csv.DictReader(fh):
-                rows[r['symbol']].append((r['date'], float(r['open']), float(r['high']),
-                                          float(r['low']), float(r['close'])))
-    for k in rows:
+            for line_no, r in enumerate(csv.DictReader(fh), 2):
+                symbol = (r.get('symbol') or '').strip()
+                try:
+                    date = (r.get('date') or '').strip()
+                    if not symbol:
+                        raise ValueError('symbol is required')
+                    if not date:
+                        raise ValueError('date is required')
+                    values = tuple(float(r[field]) for field in ('open', 'high', 'low', 'close'))
+                    if not all(math.isfinite(value) for value in values):
+                        raise ValueError('price must be finite')
+                    rows[symbol].append((date, *values))
+                except (KeyError, TypeError, ValueError) as exc:
+                    if symbol:
+                        bad_symbols.add(symbol)
+                    if errors is not None:
+                        errors.append(dict(symbol=symbol, stage='input',
+                                           error_class=type(exc).__name__,
+                                           message='line %d: %s' % (line_no, exc),
+                                           source=path))
+    for k in list(rows):
         rows[k].sort(key=lambda t: t[0])
+        dates = [bar[0] for bar in rows[k]]
+        if len(dates) != len(set(dates)):
+            bad_symbols.add(k)
+            if errors is not None:
+                errors.append(dict(symbol=k, stage='input', error_class='DuplicateDate',
+                                   message='duplicate bar date', source='BASE+DELTA'))
+    for symbol in bad_symbols:
+        rows.pop(symbol, None)
     syms = sorted(rows)
     if limit:
         syms = syms[:limit]
@@ -550,7 +583,8 @@ def main():
     sync_stat = None
     if not a.no_sync:
         sync_stat = sync()
-    rows, syms = load_bars(a.limit)
+    input_errors = []
+    rows, syms = load_bars(a.limit, errors=input_errors)
     if rebuild:
         n0 = sum(len(v) for v in rows.values())
         rows = {s: [b for b in v if b[0] <= asof] for s, v in rows.items()}
@@ -563,11 +597,16 @@ def main():
     if not CAL_IDX:
         print('  警告：日历缺失，gap_bars 将写空')
 
-    state, dead_small, dead_big, errors = {}, [], [], []
+    state, dead_small, dead_big = {}, [], []
+    errors = [[e['symbol'], '%s: %s' % (e['error_class'], e['message'])]
+              for e in input_errors]
+    error_rows = list(input_errors)
     for n, s in enumerate(syms, 1):
         bars = rows[s]
         if len(bars) < 2:
             errors.append([s, 'too_short'])
+            error_rows.append(dict(symbol=s, stage='filter', error_class='ShortHistory',
+                                   message='fewer than 2 bars', source='BASE+DELTA'))
             continue
         try:
             H = [_px(b[2]) for b in bars]
@@ -598,11 +637,19 @@ def main():
                             rel=None if (sn is None or bn is None) else layer_relation(sn, bn))
         except Exception as e:                    # 单只失败不拖垮整批
             errors.append([s, '%s: %s' % (type(e).__name__, e)])
+            error_rows.append(dict(symbol=s, stage='engine', error_class=type(e).__name__,
+                                   message=str(e), source='daily_state'))
         if n % 50 == 0 or n == len(syms):
             print('\r  ' + bar(n, len(syms)) + '  %.0fs   ' % (time.time() - t0), end='', flush=True)
     print(flush=True)
     if not state:
-        print('没有可处理标的，结束。')
+        os.makedirs(out_dir, exist_ok=True)
+        error_name = 'errors_no_output.csv'
+        with open(os.path.join(out_dir, error_name), 'w', encoding='utf-8-sig', newline='') as f:
+            w = csv.DictWriter(f, fieldnames=ERROR_COLS)
+            w.writeheader()
+            w.writerows(error_rows)
+        print('没有可处理标的，错误账本：%s' % os.path.join(out_dir, error_name))
         return
 
     last_date = max(v['date'] for v in state.values())
@@ -649,6 +696,27 @@ def main():
     os.makedirs(out_dir, exist_ok=True)
     path = os.path.join(out_dir, 'state_%s.csv' % last_date)
     keys = list(recs[0].keys())
+    error_name = 'errors_%s.csv' % last_date
+    with open(os.path.join(out_dir, error_name), 'w', encoding='utf-8-sig', newline='') as f:
+        w = csv.DictWriter(f, fieldnames=ERROR_COLS)
+        w.writeheader()
+        w.writerows(error_rows)
+    with open(os.path.join(out_dir, 'input_manifest.json'), 'w', encoding='utf-8') as f:
+        json.dump({
+            'schema_version': 'malf-input-manifest-v1',
+            'eye': 'left',
+            'asof': last_date,
+            'source': [BASE, DELTA],
+            'timeframe': 'D1',
+            'symbol_format': 'legacy_raw_sym_in_state; canonical suffix in myeye normalize',
+            'bar_fields': ['date', 'open', 'high', 'low', 'close'],
+            'price_policy': 'hfq_x100_halfup_v1',
+            'universe': len(syms),
+            'processed_rows': len(recs),
+            'error_rows': len(error_rows),
+            'error_file': error_name,
+            'state_fields': keys,
+        }, f, ensure_ascii=False, indent=1)
     with open(path, 'w', encoding='utf-8-sig', newline='') as f:
         w = csv.DictWriter(f, fieldnames=keys)
         w.writeheader()
@@ -674,7 +742,7 @@ def main():
     summary = dict(
         date=last_date, generated=time.strftime('%Y-%m-%d %H:%M:%S'),
         stocks=len(recs), fresh=len(fresh), stale=len(recs) - len(fresh),
-        errors=errors[:20], error_n=len(errors),
+        errors=errors[:20], error_n=len(errors), error_file=error_name,
         sync=sync_stat,
         big=dict(alive=len(ages_b),
                  dir=dict(collections.Counter(r['big_dir'] for r in fresh if r['big_dir'])),
