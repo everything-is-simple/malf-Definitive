@@ -30,7 +30,6 @@ MALF 日报生成器（核心模块）
 import argparse
 import csv
 import io
-import io
 import statistics
 import sys
 from collections import defaultdict
@@ -85,7 +84,11 @@ def load_state(date_str: str) -> list:
     if not p.exists():
         return []
     rows = _read_csv(p)
-    return [r for r in rows if r["stale"] == "0" and r["processed"] == "1"]
+    fresh = [r for r in rows if r['stale'] == '0' and r['processed'] == '1' and r.get('date') == date_str]
+    if date_str < CLS_DATE:
+        for row in fresh:
+            row.update(name='', ind1='', ind2='')
+    return fresh
 
 
 def _breadth_row_from_state(date_str: str):
@@ -97,7 +100,7 @@ def _breadth_row_from_state(date_str: str):
     return {"date": date_str, "big_up_sh": f"{up / len(rows):.6f}"}
 
 
-def load_breadth_history() -> list:
+def load_breadth_history(asof: str) -> list:
     """底账 breadth_daily.csv + 补齐 breadth_state.csv + 缺失 state 日现算。
 
     补齐规则：凡有 state_*.csv 而底账没有的日期，按同一口径补一行；
@@ -108,20 +111,20 @@ def load_breadth_history() -> list:
     if BREADTH_CSV.exists():
         with open(BREADTH_CSV, encoding="utf-8") as f:
             for r in csv.DictReader(f):
-                if r.get("big_up_sh", "").strip():
+                if r['date'] <= asof and r.get("big_up_sh", "").strip():
                     rows.append({"date": r["date"], "big_up_sh": r["big_up_sh"]})
 
     have = {r["date"] for r in rows}
     if BREADTH_STATE_CSV.exists():
         with open(BREADTH_STATE_CSV, encoding="utf-8") as f:
             for r in csv.DictReader(f):
-                if r.get("date") and r.get("big_up_sh", "").strip() and r["date"] not in have:
+                if r.get("date") and r['date'] <= asof and r.get("big_up_sh", "").strip() and r["date"] not in have:
                     rows.append({"date": r["date"], "big_up_sh": r["big_up_sh"]})
                     have.add(r["date"])
 
     added = []
     for d in available_state_dates():
-        if d in have:
+        if d > asof or d in have:
             continue
         row = _breadth_row_from_state(d)
         if row:
@@ -140,10 +143,10 @@ def load_breadth_history() -> list:
     return sorted(rows, key=lambda x: x["date"])
 
 
-def load_index_state() -> list:
+def load_index_state(asof: str) -> list:
     if not IND_STATE.exists():
         return []
-    return _read_csv(IND_STATE)
+    return [r for r in _read_csv(IND_STATE) if r.get('date') == asof]
 
 
 def load_diff_csv(date_str: str) -> list:
@@ -155,9 +158,9 @@ def load_diff_csv(date_str: str) -> list:
 
 DEAD_POOLS_PATH = ROOT / "data/state/snapshots/dead_pools.json"
 
-def load_dead_pool_freq() -> dict:
+def load_dead_pool_freq(asof: str) -> dict:
     """
-    从 dead_pools.json 建全市场频次表（v2 格式含 hl）。
+    从 dead_pools.json 建截至报告日已结算的频次表（v2 格式含 hl）。
 
     返回：
       {
@@ -195,9 +198,15 @@ def load_dead_pool_freq() -> dict:
               "big":   {"UP": {"n": {}},            "DN": {"n": {}}},
               "pool_date": None, "ok": True}
 
+    result['asof'] = asof
     for _sym, entry in store.get("symbols", {}).items():
+        last = entry.get('last_bar_dt')
+        if last:
+            result['pool_date'] = max(result['pool_date'] or '', min(last, asof))
         # small
         for rec in entry.get("small") or []:
+            if not rec[1] or rec[1] > asof:
+                continue
             if v2:
                 d_dir, _dd, _fs, n_val, hl_val = rec[0], rec[1], rec[2], rec[3], rec[4]
             else:
@@ -210,6 +219,8 @@ def load_dead_pool_freq() -> dict:
                 g["hl"][hl_val] = g["hl"].get(hl_val, 0) + 1
         # big
         for rec in entry.get("big") or []:
+            if not rec[1] or rec[1] > asof:
+                continue
             d_dir, _dd, _fs, cnt_val = rec[0], rec[1], rec[2], rec[3]
             g = result["big"].get(d_dir)
             if g is None:
@@ -286,6 +297,7 @@ def _header_note(text: str) -> str:
 # 申万分类快照文件名（名称 / 行业由 lab/daily_state.py 查这张表写入 state_*.csv）
 # 2026-12-07 换表（T-115）：由官网两份 xls 生成，生成脚本 lab/build_sw_classification.py
 CLS_SOURCE = "申万行业分类2021-当前分类-由官网两份xls生成-截至20261204.xlsx"
+CLS_DATE = '2026-12-04'
 
 
 def _meta_stats(rows: list) -> dict:
@@ -373,7 +385,7 @@ def render_market(date_str: str, rows: list, breadth_rows: list) -> str:
         f"{miss:,} 只（{_pct2(miss, tot)}）名称为空、行业计入「（未分类）」"
         + (f"，构成：{_meta_parts(st)}" if miss else "")
         + f"。名称/行业来自申万分类快照 `{CLS_SOURCE}`，"
-          "查不到即快照里没有这个代码，不是漏统计。"
+          "早于快照日期或缺少当时分类时留空；不据此认定历史行业成员。"
     ))
     w(_header_note(
         "**代码格式**：沿用底账 `bars_all_history.csv` 的写法，未归一化——"
@@ -564,7 +576,7 @@ def render_market(date_str: str, rows: list, breadth_rows: list) -> str:
     cur_tier  = _tier(cur_ratio)
 
     # 连续段长度
-    sorted_bh = sorted(breadth_rows, key=lambda x: x["date"])
+    sorted_bh = sorted((r for r in breadth_rows if r['date'] <= date_str), key=lambda x: x["date"])
     today_idx = next((i for i, r in enumerate(sorted_bh) if r["date"] == date_str), None)
     run_len = 0
     if today_idx is not None:
@@ -735,7 +747,7 @@ def render_industry(date_str: str, rows: list, layer: str = "big") -> str:
         w(_header_note(
             f"**说明**：「（未分类）」{st['missing']:,} 只（占有成交 {_pct2(st['missing'], st['total'])}）"
             f"= {_meta_parts(st)}。这些股票已计入上面「有成交（只）」列，"
-            f"只是申万分类快照 `{CLS_SOURCE}` 里没有它们的代码，所以没有行业可归。"
+            f"分类快照 `{CLS_SOURCE}` 未覆盖或缺少当时分类，无法确认行业归属。"
         ))
         w("\n")
 
@@ -786,7 +798,7 @@ def render_industry(date_str: str, rows: list, layer: str = "big") -> str:
 def render_index(date_str: str) -> str:
     buf = io.StringIO()
     w = buf.write
-    idx_rows = load_index_state()
+    idx_rows = load_index_state(date_str)
 
     w(f"# 行业指数结构截面 · {date_str}\n\n")
     w(_header_note(
@@ -797,9 +809,9 @@ def render_index(date_str: str) -> str:
         "口径：指数日线跑同一套 MALF 规则；"
         "分位字段是纵向历史分位（已死同类波段池），不是当日横截面排位。"
     ))
-    w(_header_note(
-        "⚠️ 指数数据更新日期可能落后于个股层，查看每行的「数据日期（date）」列。"
-    ))
+    if not idx_rows:
+        w(_header_note("当日指数截面缺失，未使用其他日期代替。"))
+        return buf.getvalue()
     w("\n")
 
     # 大波段层
@@ -1033,6 +1045,8 @@ def _get_time_series(sym: str, all_dates: list) -> list:
             continue
         with open(p, encoding="utf-8-sig") as f:
             for row in csv.DictReader(f):
+                if row.get('date') != d or row.get('stale') != '0' or row.get('processed') != '1':
+                    continue
                 if row["sym"] == sym or row["sym"].split(".")[0] == sym:
                     series.append({
                         "date":           d,
@@ -1184,7 +1198,7 @@ def render_motion(date_str: str, rows: list, prev_rows: list,
     ))
     w(_header_note(
         "每只只出「今昨对比快照」和「历史频次位置」两张表，不再附完整多日序列；"
-        "今 = 最新 state 日，昨 = 上一个 state 日。完整序列看 05 按需报告"
+        "今 = 报告日，昨 = 此前最近一个有效观察日。完整序列看 05 按需报告"
         "（`lab/malf_query.py --symbols`）。"
     ))
     w(_header_note(
@@ -1193,7 +1207,8 @@ def render_motion(date_str: str, rows: list, prev_rows: list,
     ))
     w("\n")
 
-    all_dates = available_state_dates()
+    all_dates = [d for d in available_state_dates() if d <= date_str]
+    _check_frequency_date(pool_freq, date_str, w)
     prev_map  = _build_prev_map(prev_rows)
 
     # ── 历史频次背景：全市场分布只印一次，个股块不再重复 ─────────
@@ -1249,6 +1264,16 @@ def render_motion(date_str: str, rows: list, prev_rows: list,
 # 05 按需个股（供 malf_query 调用写入同目录）
 # ════════════════════════════════════════════════════════════
 
+def _check_frequency_date(freq, asof, write):
+    if not freq or not freq.get('ok'):
+        write('> 当日结算池不可用，历史频次缺失。\n\n')
+        return
+    if freq.get('asof') != asof:
+        raise ValueError('frequency pool cutoff mismatch')
+    if freq.get('pool_date') != asof:
+        write(f"> 结算池仅覆盖至 {freq.get('pool_date') or '未知日期'}，当日频次不完整。\n\n")
+
+
 def render_on_demand(date_str: str, rows: list,
                      symbols=None, industry_names=None, index_tokens=None,
                      pool_freq: dict | None = None) -> str:
@@ -1257,7 +1282,7 @@ def render_on_demand(date_str: str, rows: list,
     """
     buf = io.StringIO()
     w = buf.write
-    all_dates = available_state_dates()
+    all_dates = [d for d in available_state_dates() if d <= date_str]
 
     w(f"# 按需查询报告 · {date_str}\n\n")
     w(_header_note(f"数据来源：`state_{date_str}.csv`；按需触发，非自动生成。"))
@@ -1265,6 +1290,7 @@ def render_on_demand(date_str: str, rows: list,
 
     # ── 个股 ──
     if symbols:
+        _check_frequency_date(pool_freq, date_str, w)
         sym_set = set(symbols)
         matched = [r for r in rows
                    if r["sym"].split(".")[0] in sym_set
@@ -1345,7 +1371,7 @@ def render_on_demand(date_str: str, rows: list,
 
     # ── 指数 ──
     if index_tokens:
-        idx_rows = load_index_state()
+        idx_rows = load_index_state(date_str)
         matched_idx = [r for r in idx_rows
                        if any(t in r["thscode"] or t in r["name"]
                               for t in index_tokens)]
@@ -1370,7 +1396,7 @@ def render_on_demand(date_str: str, rows: list,
                   f"| {_dir_zh(r['small_dir'])} |\n")
             w("\n")
         else:
-            w(f"\n> 指数未找到：{index_tokens}（检查 industry_index/last_state.csv）\n")
+            w(f"\n> 当日指数缺失或未找到：{index_tokens}（检查 industry_index/last_state.csv）\n")
 
     w("---\n\n*本文件只描述结构，不产生买卖信号。*\n")
     return buf.getvalue()
@@ -1439,8 +1465,10 @@ def freshness_banner(date_str: str) -> str:
     生成报告头部的数据鲜度横幅（Markdown 注释块）。
     current → 一行绿色提示；stale → 醒目警告行；unknown → 灰色说明。
     """
-    fr = data_freshness()
     today_iso = __import__("datetime").date.today().isoformat()
+    if date_str < today_iso:
+        return f'> **历史观察**：截至 {date_str}，实际首次发布时间未核验。\n\n'
+    fr = data_freshness()
 
     lines = [f"> **数据鲜度**（查询时间：{today_iso}）"]
     if fr["status"] == "current":
@@ -1468,10 +1496,14 @@ def build_daily(date_str: str, prev_date_str: str = None, out_root=None) -> Path
     out_root 指定则写到该根目录下（测试/预览用），缺省 reports/。
     返回报告目录 Path。
     """
+    if prev_date_str and prev_date_str >= date_str:
+        raise ValueError('previous state must precede report date')
     rows      = load_state(date_str)
+    if not rows:
+        raise ValueError(f'当日有效状态缺失：{date_str}')
     prev_rows = load_state(prev_date_str) if prev_date_str else []
-    bh        = load_breadth_history()
-    pool_freq = load_dead_pool_freq()
+    bh        = load_breadth_history(date_str)
+    pool_freq = load_dead_pool_freq(date_str)
 
     out = report_dir(date_str, out_root)
 

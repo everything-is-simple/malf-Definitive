@@ -53,7 +53,7 @@ def main():
 
     rows = load_state(date_str)
     from malf_report_builder import load_dead_pool_freq
-    pool_freq = load_dead_pool_freq()
+    pool_freq = load_dead_pool_freq(date_str)
 
     symbols       = [s.strip() for s in args.symbols.split(",")]  if args.symbols  else None
     industry_names= [s.strip() for s in args.industry.split(",")]  if args.industry else None

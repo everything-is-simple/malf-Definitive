@@ -110,13 +110,12 @@ class DailyIdentityTests(unittest.TestCase):
             self.assertEqual(row["big_birth_date"], bars[alive["b"]][0])
             self.assertEqual(row["big_since_date"], bars[alive["since"]][0])
             self.assertEqual(float(row["big_guard"]), alive["guard"] / 100)
-            service_big = next(r for r in build_wave_positions(
-                "000001", bars, source_run_id="daily-test", run_id="daily-test")
-                if r["layer"] == "big" and r["bar_dt"] == bars[-1][0])
+            service_small, service_big = build_wave_positions(
+                "000001", bars, source_run_id="daily-test", run_id="daily-test")[-2:]
             self.assertEqual(row["system_state"], service_big["system_state"])
             if snaps_s[-1] is not None and waves[-1].get("d") is None:
                 self.assertEqual(row["small_id"], "000001:small:" + bars[waves[-1]["b"]][0])
-                self.assertEqual(float(row["small_guard"]), waves[-1]["guard"] / 100)
+                self.assertEqual(float(row["small_guard"]), service_small["active_guard_price"] / 100)
             else:
                 self.assertEqual((row["small_id"], row["small_guard"]), ("", ""))
 

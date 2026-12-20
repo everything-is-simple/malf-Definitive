@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""把本机通达信全历史日线整理成 MALF 可用的「无存活偏差」数据集（1990–2026）。
+"""把本机通达信全历史日线整理成 MALF 输入（1990–2026，历史覆盖依赖本地留版）。
 
 宇宙：vipdoc 里全部 A 股代码（沪 600/601/603/605/688/689、深 000/001/002/003/300/301、
       北 43/83/87/92 系），包含已退市/长期停牌标的（不剔除，避免存活偏差）。
@@ -245,7 +245,8 @@ def main():
 
     for mkt, code in universe:
         rows = read_day(mkt, code)
-        if not rows or len(rows) < 30:
+        # P4: a new listing's first bars must not depend on its eventual history length.
+        if not rows:
             stat['skipped_short'] += 1
             continue
         sym = sym_of(mkt, code)
@@ -280,10 +281,11 @@ def main():
     fh_all.close()
 
     stat['years'] = {str(y): per_year[y] for y in sorted(per_year)}
-    stat['policy'] = ('后复权锚在上市首根；含已退市；停牌日无记录（与旧数据集一致）；'
+    stat['policy'] = ('后复权锚在上市首根；含已退市；停牌日无记录；保留短历史，skipped_short 仅计无有效行；'
                       '价格为 round(...,6) 浮点')
     os.makedirs(OUT_DIR, exist_ok=True)
-    json.dump(stat, open(MANIFEST, 'w', encoding='utf-8'), ensure_ascii=False, indent=1)
+    with open(MANIFEST, 'w', encoding='utf-8') as manifest:
+        json.dump(stat, manifest, ensure_ascii=False, indent=1)
     print('完成：%d 只、%d 根、%s ~ %s；在市 %d / 已停 %d'
           % (stat['codes'], stat['bars'], stat['first_date'], stat['last_date'],
              stat['live'], stat['dead']), flush=True)

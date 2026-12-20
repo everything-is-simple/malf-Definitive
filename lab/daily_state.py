@@ -138,6 +138,7 @@ def _fx(_p):
 import argparse
 import collections
 import csv
+from datetime import date as iso_date
 import json
 import math
 import os
@@ -325,7 +326,7 @@ def sync(verbose=True):
 
 
 # ---------- 读入合并序列 ----------
-def load_bars(limit=0, verbose=True, errors=None):
+def load_bars(limit=0, verbose=True, errors=None, *, asof=None):
     rows = collections.defaultdict(list)
     bad_symbols = set()
     for path in (BASE, DELTA):
@@ -339,13 +340,19 @@ def load_bars(limit=0, verbose=True, errors=None):
                 symbol = (r.get('symbol') or '').strip()
                 try:
                     date = (r.get('date') or '').strip()
+                    if iso_date.fromisoformat(date).isoformat() != date:
+                        raise ValueError('expected YYYY-MM-DD')
+                    # A later duplicate, bad quote or new symbol cannot change this replay.
+                    if asof and date > asof:
+                        continue
                     if not symbol:
                         raise ValueError('symbol is required')
-                    if not date:
-                        raise ValueError('date is required')
                     values = tuple(float(r[field]) for field in ('open', 'high', 'low', 'close'))
                     if not all(math.isfinite(value) for value in values):
                         raise ValueError('price must be finite')
+                    o, h, l, c = values
+                    if not (0 < l <= min(o, c) <= max(o, c) <= h):
+                        raise ValueError('invalid OHLC range')
                     rows[symbol].append((date, *values))
                 except (KeyError, TypeError, ValueError) as exc:
                     if symbol:
@@ -353,7 +360,7 @@ def load_bars(limit=0, verbose=True, errors=None):
                     if errors is not None:
                         errors.append(dict(symbol=symbol, stage='input',
                                            error_class=type(exc).__name__,
-                                           message='line %d: %s' % (line_no, exc),
+                                           message='line %d (%s): %s' % (line_no, date, exc),
                                            source=path))
     for k in list(rows):
         rows[k].sort(key=lambda t: t[0])
@@ -361,8 +368,9 @@ def load_bars(limit=0, verbose=True, errors=None):
         if len(dates) != len(set(dates)):
             bad_symbols.add(k)
             if errors is not None:
+                dup = next(d for d, n in collections.Counter(dates).items() if n > 1)
                 errors.append(dict(symbol=k, stage='input', error_class='DuplicateDate',
-                                   message='duplicate bar date', source='BASE+DELTA'))
+                                   message='duplicate bar date: ' + dup, source='BASE+DELTA'))
     for symbol in bad_symbols:
         rows.pop(symbol, None)
     syms = sorted(rows)
@@ -597,12 +605,7 @@ def main():
     if not a.no_sync:
         sync_stat = sync()
     input_errors = []
-    rows, syms = load_bars(a.limit, errors=input_errors)
-    if rebuild:
-        n0 = sum(len(v) for v in rows.values())
-        rows = {s: [b for b in v if b[0] <= asof] for s, v in rows.items()}
-        n1 = sum(len(v) for v in rows.values())
-        print('截断到 %s：%d 根 → %d 根（去掉 %d 根）' % (asof, n0, n1, n0 - n1), flush=True)
+    rows, syms = load_bars(a.limit, errors=input_errors, asof=asof)
 
     # AQ-11 C1：交易日历唯一来源（上证指数日线），供 gap_bars 审计字段
     cal_rows = read_day('sh', '000001') or []
@@ -624,12 +627,8 @@ def main():
         try:
             H = [_px(b[2]) for b in bars]
             L = [_px(b[3]) for b in bars]
-            ev, snaps_s = small_run(bars)
+            ev, snaps_s, small_end = small_run(bars, return_state=True, prices=(H, L))
             SW = small_waves(ev)
-            for w in SW:
-                if w.get('d') is not None:
-                    w['sym'], w['dd'] = s, bars[w['d']][0]
-                    dead_small.append(w)
             bigs, alive = big_run(H, L, SW)
             snaps_b = big_snaps(H, L, bigs, alive)
             if CAL_IDX:
@@ -639,15 +638,22 @@ def main():
             for w in bigs:
                 w['sym'], w['dd'] = s, bars[w['d']][0]
                 w['final_span'] = big_final_span(w, snaps_b)
-                dead_big.append(w)
             last = len(bars) - 1
             sn, bn = snaps_s[last], snaps_b[last]
-            small_alive = (SW[-1] if sn is not None and SW and SW[-1].get('d') is None else None)
+            # SW keeps the birth guard for big_run. The daily row needs today's confirmed guard.
+            active = small_end['state']
+            small_alive = dict(b=active['birth'], guard=active['guard']) if active is not None else None
             big_alive = alive if bn is not None else None
             state[s] = dict(date=bars[last][0], small=sn, big=bn,
                             system_state=big_system_state(bn, bigs + ([alive] if alive is not None else []), last),
                             bars=last + 1, small_wave=small_alive, big_wave=big_alive,
-                            rel=None if (sn is None or bn is None) else layer_relation(sn, bn))
+                             rel=None if (sn is None or bn is None) else layer_relation(sn, bn))
+            # Publish both pools only after this symbol has completed both layers.
+            for w in SW:
+                if w.get('d') is not None:
+                    w['sym'], w['dd'] = s, bars[w['d']][0]
+                    dead_small.append(w)
+            dead_big.extend(bigs)
         except Exception as e:                    # 单只失败不拖垮整批
             errors.append([s, '%s: %s' % (type(e).__name__, e)])
             error_rows.append(dict(symbol=s, stage='engine', error_class=type(e).__name__,
@@ -670,7 +676,8 @@ def main():
     pool_s = {d: ps.before(last_date, d) for d in ('UP', 'DN')}
     pool_b = {d: pb.before(last_date, d) for d in ('UP', 'DN')}
 
-    cls = read_classification()
+    # The current classification workbook has no historical membership intervals.
+    cls = {} if rebuild else read_classification()
     recs, stale_dates = [], collections.Counter()
     for s in sorted(state):
         st = state[s]
