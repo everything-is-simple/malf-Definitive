@@ -111,6 +111,20 @@ def _fx(_p):
     return cands[0]
 
 
+def _fx_ref(_p):
+    """trading-reference 已于 2026-12-21 迁移为 trading-book；J 优先、F 兜底，其余路径走 _fx。"""
+    _p = str(_p)
+    _m = _shim_re.match(r"^([A-Za-z]):[\\/]+(.*)$", _p)
+    if _m:
+        _parts = _m.group(2).replace("/", _shim_os.sep).split(_shim_os.sep)
+        if _parts and _parts[0] == "trading-reference":
+            for _d in ("J:", "F:"):
+                _cand = _shim_os.path.join(_d + _shim_os.sep, "trading-book", *_parts[1:])
+                if _shim_os.path.exists(_cand):
+                    return _cand
+    return _fx(_p)
+
+
 # ==== /PATH-SHIM ====
 
 # _PATH_SHIM_V1_
@@ -121,7 +135,7 @@ import zipfile
 import xml.etree.ElementTree as ET
 
 ROOT = _fx(r'I:\malf-Definitive')
-XLSX = _fx(r'I:\trading-reference\申万行业分类\申万行业分类2021-当前分类-由官网两份xls生成-截至20261204.xlsx')
+XLSX = _fx_ref(r'I:\trading-reference\申万行业分类\申万行业分类2021-当前分类-由官网两份xls生成-截至20261204.xlsx')
 ENGINE = os.path.join(ROOT, 'data', 'processed', '_diag_history', 'percentile_first.json')
 OUT = os.path.join(ROOT, 'data', 'processed', 'history', 'industry_snapshot.json')
 NS = '{http://schemas.openxmlformats.org/spreadsheetml/2006/main}'

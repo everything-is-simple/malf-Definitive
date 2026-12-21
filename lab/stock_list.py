@@ -118,6 +118,20 @@ def _fx(_p):
     return cands[0]
 
 
+def _fx_ref(_p):
+    """trading-reference 已于 2026-12-21 迁移为 trading-book；J 优先、F 兜底，其余路径走 _fx。"""
+    _p = str(_p)
+    _m = _shim_re.match(r"^([A-Za-z]):[\\/]+(.*)$", _p)
+    if _m:
+        _parts = _m.group(2).replace("/", _shim_os.sep).split(_shim_os.sep)
+        if _parts and _parts[0] == "trading-reference":
+            for _d in ("J:", "F:"):
+                _cand = _shim_os.path.join(_d + _shim_os.sep, "trading-book", *_parts[1:])
+                if _shim_os.path.exists(_cand):
+                    return _cand
+    return _fx(_p)
+
+
 # ==== /PATH-SHIM ====
 
 # _PATH_SHIM_V1_
@@ -134,7 +148,7 @@ from malf.core import small_run, small_waves, big_run, big_snaps, big_final_span
 from malf.percentile import ExpandingPool, pct
 
 BARS = os.path.join(ROOT, 'data', 'raw', 'history', 'bars_all_history.csv')
-XLSX = _fx(r'I:\trading-reference\申万行业分类\申万行业分类2021-当前分类-由官网两份xls生成-截至20261204.xlsx')
+XLSX = _fx_ref(r'I:\trading-reference\申万行业分类\申万行业分类2021-当前分类-由官网两份xls生成-截至20261204.xlsx')
 OUT = os.path.join(ROOT, 'data', 'processed', 'history', 'stock_list')
 csv.field_size_limit(1 << 20)
 

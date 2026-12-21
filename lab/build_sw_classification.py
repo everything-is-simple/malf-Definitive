@@ -120,6 +120,20 @@ def _fx(_p):
     return cands[0]
 
 
+def _fx_ref(_p):
+    """trading-reference 已于 2026-12-21 迁移为 trading-book；J 优先、F 兜底，其余路径走 _fx。"""
+    _p = str(_p)
+    _m = _shim_re.match(r"^([A-Za-z]):[\\/]+(.*)$", _p)
+    if _m:
+        _parts = _m.group(2).replace("/", _shim_os.sep).split(_shim_os.sep)
+        if _parts and _parts[0] == "trading-reference":
+            for _d in ("J:", "F:"):
+                _cand = _shim_os.path.join(_d + _shim_os.sep, "trading-book", *_parts[1:])
+                if _shim_os.path.exists(_cand):
+                    return _cand
+    return _fx(_p)
+
+
 # ==== /PATH-SHIM ====
 
 # _PATH_SHIM_V1_
@@ -133,7 +147,7 @@ import sys
 import xlrd
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-REF_DIR = _fx(r'I:\trading-reference\申万行业分类')
+REF_DIR = _fx_ref(r'I:\trading-reference\申万行业分类')
 # 官网原件按下载日另存，不覆盖目录里的旧文件
 OFFICIAL_TAG = '官网_20261204'
 HIST = os.path.join(REF_DIR, f'StockClassifyUse_stock_{OFFICIAL_TAG}.xls')
