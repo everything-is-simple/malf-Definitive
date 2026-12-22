@@ -231,6 +231,9 @@ PriceBar = symbol + timeframe + bar_dt + open + high + low + close
   只用于波段的出生、守护、候选、确认，**不用于计数**。
   推进次数按 K 线记新高第几只，见 4.3.1。
 
+  【实现注记（2026-12-22）】四类原语以推进极值和守护点内联实现，无单独原语对象或事件标签。
+  消费者通过 `new_count`（HH/LL 语义）、`active_guard_price`（HL/LH 守护）、`hl_count`（守护序列编号）读取。
+
 * **参照从哪来（D3）**：由结构上下文决定，分三种：活波段内、过渡区内、初始化阶段。
   不能拿任意历史极值当参照（T1）。
 
@@ -581,6 +584,10 @@ v1.0 把活波段守护枢轴寄存在 "候选" 字段里，名实不符，v1.1 
 上下文必须标为 `transition_candidate`。
 这些原语不得更新旧波段的极值和守护点，只服务于候选和确认的追溯。
 
+【实现口径（2026-12-22）】O7 Service 以 B3 双候选对象（`up_candidate_*` / `down_candidate_*` 四字段各一套）作为过渡区结构追溯的完整交付，不另维护原语级账本。
+候选对象字段覆盖出生/候选用途，可追溯盘整低/高点位置、门禁价格和作废重来次数。
+下游若需完整 HH/HL/LL/LH 原语序列，须自行解析 Core trace 或基于候选字段推导；本 Service 层不保证输出逐原语记录。
+
 #### 4.2.10 版本、快照、重放（O1、O7、O8）
 
 ##### 一句话：同输入加同规则，必须重放出同结果；对不上要能归因。
@@ -628,7 +635,7 @@ v1.0 把活波段守护枢轴寄存在 "候选" 字段里，名实不符，v1.1 
 | `active_guard_pivot_id`, `active_guard_price`, `progress_extreme_pivot_id`, `progress_extreme_price` | 已交付于活波段记录（两层）；非活记录为 null（B1，2026-12-01） |
 | `candidate_count`, `up_candidate_*`（4）, `down_candidate_*`（4） | 已交付；双候选各发各的，只出现在该层非活记录（B3，2026-12-01）；**大层非活时与小层同根原样一致；大层活着而小层非活时，小层照发、大层为 0**（2026-12-02 签署补句）；v1.0 的 `active_candidate_guard_pivot_id` / `active_candidate_direction` 已废止 |
 | `birth_bar_id`, `confirmed_wave_id`, `birth_type`, `consolidation_span`, `void_count`, `transition_span` | 已交付于可归因的出生记录；大层倒算继承受 P28 `since` 时点控制 |
-| `new_count`, `no_new_span`, `wave_age`, `hl_count`, `phase` | 已交付；沿用 Core 快照值 |
+| `new_count`, `no_new_span`, `wave_age`, `hl_count`, `phase` | 已交付；沿用 Core 快照值；**下跌波段中 `hl_count` 对应 LH 序号，Service 不另设 `lh_count` 字段**（实现注记 2026-12-22） |
 | `update_rank`, `stagnation_rank` | 已交付（2026-12-01）：调用方提供全市场已死波段分位池时按 4.3.3 填充（同级别、同方向、死亡日 ≤ 当日，池 < 30 为 null）；不提供时为 null。池含标的自身已死波段（现行口径） |
 | `layer_relation`, `small_below_big_high`, `gap_bars`, `ambiguous_intraday_event` | 已交付；无 calendar 时 `gap_bars` 为 null，calendar 只作审计不改变结构字段 |
 | `prior_dir`, `beyond_frame`, `box_type`, `consolidation_birth_bar` | 已交付（v1.3，2026-12-04，P32/P33/P34）：全为派生，无引擎改动；`prior_dir` = 过渡区 `old_direction`；`beyond_frame` = `small` 层 `layer_relation=="same"` 活波段时 `!small_below_big_high`；`consolidation_birth_bar` = 盘整成立根 bar 计数（0 起 index；小层出生 = Core `zone[1]`，大层出生 = 来源小层 `zone[1]`），仅出生记录非 null；`box_type`（乙口径，P34 已裁决 2026-12-04）= 出生根紧邻成立根（出生根 == `consolidation_birth_bar` + 1）→ `"闪破"`，否则 `"盘整"`，非出生记录 null |
@@ -1304,6 +1311,8 @@ MALF 能给的是两层各自的位置，仓位怎么分由读它的人定。
 【风险｜已签（2026-11-26）：接受风险，规则冻结】"最高价不高于前一根" 遇到十字星、内包 K 线就会停顿，停顿来得早，盘整就成立得早，第 1 只可能偏早。
 图 9、图 18 的手造数据对得上。
 
+【结构性注记（2026-12-22）】上涨侧"作废重来"（`void_count` +1）仅在新低根同根创反弹新高时发生：该根同时更新 `dn.high` 使下跌侧门禁作废，上涨侧盘整得以作废重数；否则新低根即触发 DN 侧出生，过渡随即结束。这一抢先关系解释了实跑"94% 的小波段从未作废过"——作废是罕见路径，不是常态。下跌镜像同理。
+
 **实跑结果（E1，2026-11-26）**：314 只 A 股，2020-01-02 到 2024-12-31 日线，只用最高价和最低价。
 盘整的认定不用分形；小波段出生之后，守护点按已裁决的分形 k=2 上移（4.2.2）。
 程序 `lab/p20_real_c.py`，已入库。
@@ -1340,6 +1349,7 @@ MALF 能给的是两层各自的位置，仓位怎么分由读它的人定。
 * 链是顺序的：活着 → 守护点被击穿 → 过渡 → 下一条出生。同一时刻只有一条小波段。【已裁决（2026-11-26）】
 * 过渡里两张表同时跑：一张找低点等上破，一张找高点等下破，都从击穿那根起记，谁先破谁出生。
   上破生上涨波段，下破生下跌波段；同一根两边都破，上破优先（实跑 0 次）。【已裁决（2026-11-26）】
+  【结构性注记（2026-12-22）】该优先分支为结构性不可达：几何上两门禁窗口互相包含对侧极值根，`up_break` 与 `dn_break` 无法同根同时为真；保留上破优先仅为书写完整性，无代码依赖。
 
 数据口径：后复权，精度与来源见 5.1、§10。
 
